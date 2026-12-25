@@ -166,9 +166,9 @@ partial class DesktopApp:Form{
         scale=GetDpiForSystem()/96f;
         SuspendLayout();
         Font=normal;BackColor=paper;Text="应用 IPv6 助手";StartPosition=FormStartPosition.CenterScreen;
-        AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(1050,625);MinimumSize=new Size(965,420);
+        AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(1050,625);
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Txt(this,"应用网络",24,14,180,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
+        Txt(this,"应用网络",24,14,142,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
         InitLights();status=Txt(this,"",345,20,admin?290:159,36,small,muted);
 
         var add=Btn(this,"＋ 添加应用",890,19,135,Choose,true);
@@ -200,7 +200,7 @@ partial class DesktopApp:Form{
         }).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
         summary.Width=855;
         ResumeLayout(false);Scale(new SizeF(scale,scale));
-        grid.RowTemplate.Height=Px(55);grid.ColumnHeadersHeight=Px(43);grid.Columns[8].Width=Px(42);
+        MinimumSize=SizeFromClientSize(new Size(Px(965),Px(420)));grid.RowTemplate.Height=Px(55);grid.ColumnHeadersHeight=Px(43);grid.Columns[8].Width=Px(42);
         grid.Columns[0].DefaultCellStyle.Padding=new Padding(Px(44),0,0,0);
         PerformLayout();
         Shown+=(s,e)=>Begin();clock.Tick+=(s,e)=>Tick();
