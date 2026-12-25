@@ -83,9 +83,9 @@ class Meter:IDisposable {
             if(remote.IsIPv4MappedToIPv6){remote=remote.MapToIPv4();ipv6=false;}
             if(IPAddress.IsLoopback(remote))return;
             lock(c){
-                if(c.pref!=null&&ipv6&&(code==27||code==59)&&Marshal.ReadInt16(e,86)>=44){
-                    int port=(ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data,42));
-                    if(port==443||port==80)c.pref.Record(remote,Clock.ElapsedMilliseconds);
+                if(c.pref!=null&&(code==11||code==27)&&Marshal.ReadInt16(e,86)>=12+2*len){
+                    int port=(ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data,10+2*len));
+                    if(port==443||port==80)c.pref.Record(remote,port,bytes,Clock.ElapsedMilliseconds);
                 }
                 if(ipv6)c.v6+=bytes;else c.v4+=bytes;c.peers[remote]=Clock.ElapsedMilliseconds;}
         }catch{}
@@ -98,5 +98,3 @@ class Meter:IDisposable {
         name=file=props=IntPtr.Zero;GC.KeepAlive(callback);
     }
 }
-
-

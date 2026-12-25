@@ -60,12 +60,12 @@ partial class DesktopApp{
         bulk[4]=Btn(this,"移出列表",701,74,112,()=>RemoveSet(picked.ToArray()));bulk[4].ForeColor=Color.Firebrick;
         grid.Columns.Add(new DataGridViewCheckBoxColumn{ThreeState=true,HeaderText="",Width=42,DisplayIndex=0,SortMode=DataGridViewColumnSortMode.NotSortable});
         grid.Columns[8].DisplayIndex=0;
-        modeHint.SetToolTip(bulk[3],"近期收到 IPv6 数据的双栈网站，短时优先 IPv6；其余连接允许 IPv4。");
+        modeHint.SetToolTip(bulk[3],"仅对已验证的下载目标尝试 IPv6，现有连接保持。点击节点数查看详情。");
         grid.Cursor=Cursors.Hand;
         grid.CellMouseClick+=(s,e)=>{
             if(e.RowIndex<0||e.ColumnIndex<0||e.Button!=MouseButtons.Left)return;
             var line=(Line)grid.Rows[e.RowIndex].Tag;
-            if(e.ColumnIndex==7){RemoveSet(line.set);return;}
+            if(e.ColumnIndex==6){ShowNodes(line.set);return;}if(e.ColumnIndex==7){RemoveSet(line.set);return;}
             if(e.ColumnIndex==0&&line.parent&&e.X<=32*grid.DeviceDpi/96){
                 if(!open.Add(line.key))open.Remove(line.key);Refill();return;
             }
@@ -115,7 +115,7 @@ partial class DesktopApp{
         bool parent=a.Length>1;
         string title=parent?(open.Contains(key)?"▾  ":"▸  ")+GroupTitle(key)+" ("+a.Length+")":child?Path.GetFileName(a[0].path):a[0].title;
         var r=grid.Rows[grid.Rows.Add(title,"","—","—","—","—","—","×",CheckState.Unchecked)];
-        r.Tag=new Line{set=a,key=key,child=child};r.Cells[0].ToolTipText=String.Join("\n",a.Select(x=>x.path));
+        r.Tag=new Line{set=a,key=key,child=child};r.Cells[6].ToolTipText="查看智能切换的下载节点";r.Cells[0].ToolTipText=String.Join("\n",a.Select(x=>x.path));
         if(child){r.DefaultCellStyle.BackColor=paper;r.Height=40;r.Cells[0].Style.Font=small;r.Cells[0].Style.Padding=new Padding(50,0,0,0);}
         if(parent){r.Cells[0].Style.Padding=new Padding(10,0,0,0);r.Cells[0].Style.Font=heavy;}
         r.Cells[1].ToolTipText="点击选中，再使用上方按钮";r.Cells[7].ToolTipText="移出列表";r.Cells[7].Style.ForeColor=muted;r.Cells[1].Style.Font=heavy;
@@ -149,6 +149,30 @@ partial class DesktopApp{
         summary.Text=entries.Select(x=>Key(x.path)).Distinct(StringComparer.OrdinalIgnoreCase).Count()+" 个应用   ·   "+entries.Count+" 个程序     "+(ok?"本次收发    IPv4  "+SizeText(total4)+"     IPv6  "+SizeText(total6)+"     ·     ":"")+"节点按近 30 秒远端 IP 去重";
     }
 
+    void ShowNodes(Entry[] apps){
+        var f=new Form{Text="节点详情 · "+apps[0].title,Font=normal,ClientSize=new Size(945,380),StartPosition=FormStartPosition.CenterParent,BackColor=paper};
+        var table=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,GridLines=false,BorderStyle=BorderStyle.None};
+        string[] titles={"程序","域名","远端地址","处理方式","接收速度","累计接收"};
+        int[] widths={125,192,224,180,105,94};
+        for(int i=0;i<titles.Length;i++)table.Columns.Add(titles[i],widths[i]);
+        var note=new Label{Dock=DockStyle.Bottom,Height=43,TextAlign=ContentAlignment.MiddleCenter,ForeColor=muted};
+        f.Controls.Add(table);f.Controls.Add(note);
+        var timer=new System.Windows.Forms.Timer{Interval=1200};
+        Action refresh=()=>{
+            var lines=new List<string[]>();long now=Meter.Clock.ElapsedMilliseconds;
+            foreach(var app in apps)lock(app.c){
+                if(app.c.pref==null)continue;
+                foreach(var d in app.c.pref.Details(now))lines.Add(new[]{Path.GetFileName(app.path),d[0],d[1],d[2],d[3],d[4]});
+            }
+            table.BeginUpdate();table.Items.Clear();
+            foreach(var row in lines.OrderByDescending(x=>Int64.Parse(x[4]))){
+                row[4]=SizeText(Int64.Parse(row[4]))+"/s";row[5]=SizeText(Int64.Parse(row[5]));table.Items.Add(new ListViewItem(row));
+            }
+            table.EndUpdate();
+            note.Text=apps.All(x=>x.mode!=3)?"选择智能切换后可查看下载节点":"仅列出智能模式近 30 秒收到数据的公网 TCP 80 / 443 节点，主表包含其他端口及 UDP。";
+        };
+        timer.Tick+=(s,e)=>refresh();f.FormClosed+=(s,e)=>timer.Dispose();f.Show(this);refresh();timer.Start();
+    }
     void Choose(){
         if(changing)return;changing=true;
         try{using(var f=new Form{Text="添加应用",BackColor=paper,Font=normal,ClientSize=new Size(768,575),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
@@ -250,15 +274,12 @@ partial class DesktopApp{
         }
         if(admin){
             var dummy=new Entry(Path.GetFullPath("MeterTest.exe"),"isolated");entries.Add(dummy);
-            dummy.Set(3);lock(dummy.c){dummy.c.pref.Observe("dual.test","1.1.1.1;2606:4700:4700::1111",0);dummy.c.pref.Record(IPAddress.Parse("2606:4700:4700::1111"),1);}
-            dummy.Update(2);if(dummy.rule==null||dummy.rule.Count!=2)throw new Exception("prefer rule");
+            dummy.Set(3);lock(dummy.c){dummy.c.pref.Observe("st.dl.eccdnx.com","1.1.1.1;2606:4700:4700::1111",0);dummy.c.pref.Record(IPAddress.Parse("1.1.1.1"),80,2048,1);dummy.c.pref.Record(IPAddress.Parse("2606:4700:4700::1111"),80,4096,1);}
+            dummy.Update(2);if(dummy.rule==null||dummy.rule.Count!=1)throw new Exception("prefer rule");
             dummy.Update(6000);if(dummy.rule!=null)throw new Exception("expired");
             foreach(int m in new[]{3,1,2}){dummy.Set(m);SwitchNetwork("changed"+m);if(dummy.mode!=m)throw new Exception("mode lost");}
             dummy.Set(0);entries.Remove(dummy);
         }
-        File.WriteAllText("group-test.txt", "row selection, DNS matching, fallback, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        File.WriteAllText("group-test.txt", "row selection, smart CDN, rate, volume, learning, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }
-
-
-

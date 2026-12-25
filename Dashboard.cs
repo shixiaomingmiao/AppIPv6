@@ -20,20 +20,20 @@ class Entry {
     public long a,b;
     public int mode;
     public Gate rule;
-    IPAddress[] lastIps=new IPAddress[0];
+    readonly Preference.History history=new Preference.History(); IPEndPoint[] lastIps=new IPEndPoint[0];
     public void Fresh(){
         if(mode!=3)return;
         if(rule!=null){rule.Dispose();rule=null;}
-        lock(c)c.pref=new Preference();
-        lastIps=new IPAddress[0];
+        lock(c)c.pref=new Preference(path,history);
+        lastIps=new IPEndPoint[0];
     }
     public void Update(long now){
         if(mode!=3)return;
-        IPAddress[] ips;lock(c)ips=c.pref.Candidates(now);
-        if(ips.SequenceEqual(lastIps))return;
+        IPEndPoint[] ips;lock(c)ips=c.pref.Candidates(now);
+        if(ips.SequenceEqual(lastIps)&&(rule==null||rule.Renew()))return;
         if(rule!=null){rule.Dispose();rule=null;}
-        lastIps=new IPAddress[0];
-        if(ips.Length!=0)rule=new Gate(new[]{path},ips,false,true);
+        lastIps=new IPEndPoint[0];
+        if(ips.Length!=0){rule=new Gate(new[]{path},ips.Select(x=>x.Address).ToArray(),false,true,ips);rule.Renew();}
         lastIps=ips;
     }
     public Entry(string p,string name){path=p;title=name;}
@@ -41,12 +41,12 @@ class Entry {
         if(mode==m)return;
         Gate next=m==0||m==3?null:new Gate(new[]{path},new IPAddress[]{null},m==1);
         try{if(rule!=null)rule.Dispose();}catch{if(next!=null)next.Dispose();throw;}
-        mode=m;rule=next;lastIps=new IPAddress[0];lock(c)c.pref=m==3?new Preference():null;
+        mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path,history):null;
     }
 }
 partial class DesktopApp:Form{
     const string Settings=@"HKEY_CURRENT_USER\Software\AppIPv6";
-    static string[] modes={"不限制","仅 IPv4","仅 IPv6","优先 IPv6"};
+    static string[] modes={"不限制","仅 IPv4","仅 IPv6","智能切换"};
     static Color ink=Color.FromArgb(25,43,61),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(242,246,249),muted=Color.FromArgb(85,103,122);
     static Font small=new Font("Microsoft YaHei UI",9),normal=new Font("Microsoft YaHei UI",10),heavy=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
     static bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -128,7 +128,7 @@ partial class DesktopApp:Form{
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Txt(this,"应用网络",24,14,180,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
         status=Txt(this,"",203,20,405,36,small,muted);
-        
+
         var add=Btn(this,"＋ 添加应用",890,19,135,Choose,true);
         add.Anchor=AnchorStyles.Top|AnchorStyles.Right;
         if(!admin)Btn(this,"管理员模式",748,19,128,()=>Elevate()).Anchor=add.Anchor;
@@ -182,6 +182,14 @@ partial class DesktopApp:Form{
             Add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")).Replace('/',Path.DirectorySeparatorChar));
         }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[] ?? Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6","Selected",null) as string[])??new string[0])Add(path);
         last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
+        if(admin&&!verify&&meter!=null&&meter.listening&&Environment.GetCommandLineArgs().Contains("--steam-smart")){
+            var steamApps=entries.Where(x=>String.Equals(Path.GetFileName(x.path),"steam.exe",StringComparison.OrdinalIgnoreCase)||String.Equals(Path.GetFileName(x.path),"steamwebhelper.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(steamApps.Length>0){
+                ApplySet(steamApps,3);
+                string temp=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6");
+                try{Directory.CreateDirectory(temp);File.WriteAllText(Path.Combine(temp,"startup.txt"),Process.GetCurrentProcess().Id+" steam smart: "+steamApps.Count(x=>x.mode==3));}catch{}
+            }
+        }
         if(admin&&!verify){
             var request=Environment.GetCommandLineArgs().FirstOrDefault(s=>s.StartsWith("--selection="));
             if(request!=null){
@@ -222,7 +230,7 @@ partial class DesktopApp:Form{
     void Tick(){
         if(closed)return;
         bool active=entries.Any(x=>x.mode!=0);
-        
+
         bool ok=meter!=null&&meter.listening;
         if(ok)status.Text=active?"●  监测中     ·     已设置 "+entries.Count(x=>x.mode!=0)+" 个程序":"●  监测中";
         else if(!admin)status.Text="预览模式   ·   管理员权限可启用监测与控制";
@@ -246,10 +254,3 @@ partial class DesktopApp:Form{
         }
     }
 }
-
-
-
-
-
-
-
