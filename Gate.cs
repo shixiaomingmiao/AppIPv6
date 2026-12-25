@@ -39,7 +39,7 @@ sealed class Gate : IDisposable {
     public Gate(IEnumerable<string> paths,IPAddress[] ips,bool blockV6=false,bool prefer=false){
         if(IntPtr.Size!=8 || ips.Length>256)throw new Exception("系统架构或节点数不支持");
         var s=new Session{flags=1}; // FWPM_SESSION_FLAG_DYNAMIC
-        IntPtr name=Marshal.StringToHGlobalUni("GameIPv6 临时下载规则"),buf=Marshal.AllocHGlobal(160);
+        IntPtr name=Marshal.StringToHGlobalUni("AppIPv6 临时下载规则"),buf=Marshal.AllocHGlobal(160);
         try{
             Check(FwpmEngineOpen0(IntPtr.Zero,10,IntPtr.Zero,ref s,out engine));
             Check(FwpmTransactionBegin0(engine,0));

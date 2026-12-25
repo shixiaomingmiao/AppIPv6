@@ -45,7 +45,7 @@ class Entry {
     }
 }
 partial class DesktopApp:Form{
-    const string Settings=@"HKEY_CURRENT_USER\Software\GameIPv6";
+    const string Settings=@"HKEY_CURRENT_USER\Software\AppIPv6";
     static string[] modes={"不限制","仅 IPv4","仅 IPv6","优先 IPv6"};
     static Color ink=Color.FromArgb(25,43,61),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(242,246,249),muted=Color.FromArgb(85,103,122);
     static Font small=new Font("Microsoft YaHei UI",9),normal=new Font("Microsoft YaHei UI",10),heavy=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
@@ -180,7 +180,7 @@ partial class DesktopApp:Form{
             Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),@"Microsoft\Edge\Application\msedge.exe"));
             foreach(var home in LauncherRoots())Add(Path.Combine(home,"launcher.exe"));
             Add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")).Replace('/',Path.DirectorySeparatorChar));
-        }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[])??new string[0])Add(path);
+        }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[] ?? Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6","Selected",null) as string[])??new string[0])Add(path);
         last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
         if(admin&&!verify){
             var request=Environment.GetCommandLineArgs().FirstOrDefault(s=>s.StartsWith("--selection="));

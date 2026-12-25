@@ -245,7 +245,7 @@ partial class DesktopApp{
         RemoveSet(picked.ToArray());if(picked.Count!=0||grid.Rows.Count!=n-1)throw new Exception("remove");
         Choose();
         if(admin){
-            var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath("GameIPv6-Test.exe"),"GateTest")};
+            var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath("AppIPv6-Test.exe"),"GateTest")};
             foreach(int mode in new[]{1,2,3,0}){ApplySet(probe,mode);if(probe.Any(x=>x.mode!=mode)||pre.Any(x=>x.mode!=0))throw new Exception("batch failed");}
         }
         if(admin){

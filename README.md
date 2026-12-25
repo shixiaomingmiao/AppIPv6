@@ -1,4 +1,4 @@
-# GameIPv6 · 应用 IPv6 助手
+# AppIPv6 · 应用 IPv6 助手
 
 在 Windows 上按应用查看 IPv4 和 IPv6 收发量，选择连接方式。适合检查浏览器、游戏下载器和其他桌面程序的网络使用情况。
 
@@ -7,12 +7,12 @@
 把下面整段发给能操作你电脑的 AI Agent，例如 Codex 或 DeepSeek Harness。
 
 ```text
-请在我的 Windows 电脑上安装「应用 IPv6 助手」GameIPv6。
-项目地址 https://github.com/shixiaomingmiao/GameIPv6
+请在我的 Windows 电脑上安装「应用 IPv6 助手」AppIPv6。
+项目地址 https://github.com/shixiaomingmiao/AppIPv6
 
 第一步必须先问我「你想把应用 IPv6 助手安装在哪个文件夹？」并等待我回复。
 在我确定安装位置之前，不要下载、编译、安装或创建文件。不要替我选择盘符。
-如果我只给了盘符或公共目录，请告诉我拟使用的 GameIPv6 子目录并确认完整路径。
+如果我只给了盘符或公共目录，请告诉我拟使用的 AppIPv6 子目录并确认完整路径。
 
 确认后请完成以下工作。
 1. 检查 Windows x64、.NET Framework 4.8 和系统 C# 编译器是否可用。
@@ -29,14 +29,14 @@
 .\install.ps1
 ```
 
-安装脚本会在本机编译、校验文件并创建桌面快捷方式。传入 -NoShortcut 可以跳过快捷方式。卸载时先退出助手，再移除安装目录里的 GameIPv6.exe、net.ico 和对应快捷方式。
+安装脚本会在本机编译、校验文件并创建桌面快捷方式。传入 -NoShortcut 可以跳过快捷方式。卸载时先退出助手，再移除安装目录里的 AppIPv6.exe、net.ico 和对应快捷方式。
 
 ## 从源码运行
 
 在 Windows 11 x64 上安装 .NET Framework 4.8 后，在项目根目录用 PowerShell 运行以下命令。无需额外 NuGet 包。
 
     .\build.ps1
-    .\GameIPv6.exe
+    .\AppIPv6.exe
 
 普通权限可预览应用列表。启用流量监测和连接控制时，点击「管理员模式」并确认 Windows 提示。
 
@@ -51,7 +51,7 @@
 - 优先 IPv6 通过本机 DNS 事件和近期 IPv6 收包识别双栈节点。仅在最近 5 秒收到对应 IPv6 数据时，短暂限制同一域名 IPv4 地址的 80 和 443 端口新连接。DNS 记录最多保留 60 秒。撤销后由应用自行重试。
 - 加密 DNS、代理和共享 IP 可能影响识别。工具不提供协议转换，也不能保证应用完全避免 IPv4。
 - 统计基于 Windows ETW，按 PID 合并 TCP 和 UDP 收发量。节点按近 30 秒远端 IP 去重。统计从本次运行开始，不能用作运营商账单。
-- 应用路径保存在当前用户的注册表 Software\GameIPv6 下。将程序移出列表不会卸载对应应用。
+- 应用路径保存在当前用户的注册表 Software\AppIPv6 下。将程序移出列表不会卸载对应应用。
 
 ## 开发
 
@@ -60,7 +60,7 @@ Dashboard.cs 是主窗体和入口。Groups.cs 管理分组、选择和批量控
 运行 build.ps1 编译主程序。需要准备集成测试时运行以下命令。
 
     .\build-tests.ps1
-    Start-Process .\GameIPv6.exe -ArgumentList '--verify' -Wait
+    Start-Process .\AppIPv6.exe -ArgumentList '--verify' -Wait
 
 界面集成测试依赖本机已安装的 Edge、Steam 和米哈游启动器组件。管理员模式会额外测试临时过滤规则。独立探针 Test.cs 和 Probe.cs 手动启动时会连接公共 DNS 服务用于诊断，常规构建不会运行它们。
 
