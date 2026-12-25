@@ -1,0 +1,255 @@
+﻿using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Threading.Tasks;
+using Microsoft.Win32;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+
+class Entry {
+    public string path,title;
+    public Meter.Counter c=new Meter.Counter();
+    public long a,b;
+    public int mode;
+    public Gate rule;
+    IPAddress[] lastIps=new IPAddress[0];
+    public void Fresh(){
+        if(mode!=3)return;
+        if(rule!=null){rule.Dispose();rule=null;}
+        lock(c)c.pref=new Preference();
+        lastIps=new IPAddress[0];
+    }
+    public void Update(long now){
+        if(mode!=3)return;
+        IPAddress[] ips;lock(c)ips=c.pref.Candidates(now);
+        if(ips.SequenceEqual(lastIps))return;
+        if(rule!=null){rule.Dispose();rule=null;}
+        lastIps=new IPAddress[0];
+        if(ips.Length!=0)rule=new Gate(new[]{path},ips,false,true);
+        lastIps=ips;
+    }
+    public Entry(string p,string name){path=p;title=name;}
+    public void Set(int m){
+        if(mode==m)return;
+        Gate next=m==0||m==3?null:new Gate(new[]{path},new IPAddress[]{null},m==1);
+        try{if(rule!=null)rule.Dispose();}catch{if(next!=null)next.Dispose();throw;}
+        mode=m;rule=next;lastIps=new IPAddress[0];lock(c)c.pref=m==3?new Preference():null;
+    }
+}
+partial class DesktopApp:Form{
+    const string Settings=@"HKEY_CURRENT_USER\Software\GameIPv6";
+    static string[] modes={"不限制","仅 IPv4","仅 IPv6","优先 IPv6"};
+    static Color ink=Color.FromArgb(25,43,61),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(242,246,249),muted=Color.FromArgb(85,103,122);
+    static Font small=new Font("Microsoft YaHei UI",9),normal=new Font("Microsoft YaHei UI",10),heavy=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
+    static bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+    static bool verify;
+    static bool Valid(string p){
+        try{return !String.IsNullOrWhiteSpace(p)&&Regex.IsMatch(p,@"^[a-zA-Z]:\\")&&p.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)&&!p.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows)+@"\",StringComparison.OrdinalIgnoreCase)&&new DriveInfo(p.Substring(0,3)).DriveType==DriveType.Fixed&&File.Exists(p)&&!String.Equals(p,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);}catch{return false;}
+    }
+    static string TitleFor(string path){
+        string name=Path.GetFileNameWithoutExtension(path);
+        if(name=="HYP")return "米哈游启动器";
+        if(name=="msedge")return "Microsoft Edge";
+        try{string t=FileVersionInfo.GetVersionInfo(path).FileDescription;if(!String.IsNullOrWhiteSpace(t))return t.Trim();}catch{}
+        return name;
+    }
+    static IEnumerable<string> LauncherRoots(){
+        foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed && d.IsReady))
+            yield return Path.Combine(drive.RootDirectory.FullName,@"Program Files\miHoYo Launcher");
+    }
+    static Dictionary<string,string> Inventory(){
+        var d=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        Action<string,string> add=(p,n)=>{try{
+            if(String.IsNullOrWhiteSpace(p))return;p=Environment.ExpandEnvironmentVariables(p.Trim().Trim('"')).Replace('/','\\');
+            if(!Valid(p))return;p=Path.GetFullPath(p);
+            if(!d.ContainsKey(p))d[p]=string.IsNullOrWhiteSpace(n)?TitleFor(p):n;
+        }catch{}};
+        foreach(var dir in new[]{Environment.SpecialFolder.Programs,Environment.SpecialFolder.CommonPrograms,Environment.SpecialFolder.DesktopDirectory,Environment.SpecialFolder.CommonDesktopDirectory}){
+            try{
+                var type=Type.GetTypeFromProgID("WScript.Shell");dynamic shell=Activator.CreateInstance(type);
+                var basePath=Environment.GetFolderPath(dir);
+                foreach(string link in Directory.GetFiles(basePath,"*.lnk",dir==Environment.SpecialFolder.Programs||dir==Environment.SpecialFolder.CommonPrograms?SearchOption.AllDirectories:SearchOption.TopDirectoryOnly)){
+                    try{string name=Path.GetFileNameWithoutExtension(link);if(Regex.IsMatch(name,"卸载|uninstall",RegexOptions.IgnoreCase))continue;
+                        dynamic item=shell.CreateShortcut(link);string path=item.TargetPath;Marshal.ReleaseComObject(item);add(path,name);
+                    }catch{}
+                }
+                Marshal.ReleaseComObject(shell);
+            }catch{}
+        }
+        foreach(var hive in new[]{Registry.CurrentUser,Registry.LocalMachine})
+            foreach(var sub in new[]{@"Software\Microsoft\Windows\CurrentVersion\App Paths",@"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",@"Software\Microsoft\Windows\CurrentVersion\Uninstall",@"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"})
+                try{using(var root=hive.OpenSubKey(sub))if(root!=null)foreach(var id in root.GetSubKeyNames())try{
+                    using(var key=root.OpenSubKey(id)){
+                        bool u=sub.EndsWith("Uninstall");var path=Convert.ToString(key.GetValue(u?"DisplayIcon":""));
+                        if(!Regex.IsMatch(path,@"(unins|uninstall)",RegexOptions.IgnoreCase))add(Regex.Replace(path,@",\s*-?\d+$",""),null);
+                    }
+                }catch{}}catch{}
+        foreach(var p in Process.GetProcesses())using(p)try{add(p.MainModule.FileName,null);}catch{}
+        foreach(string home in LauncherRoots())
+        if(Directory.Exists(home))foreach(var dir in Directory.GetDirectories(home))foreach(var exe in new[]{"HYP.exe","HYPHelper.exe","HYPWorker.exe","HYUpdater.exe"})add(Path.Combine(dir,exe),null);
+        add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")), "Steam");
+        foreach(string path in d.Keys.ToArray())if(Path.GetFileName(path).Equals("steam.exe",StringComparison.OrdinalIgnoreCase)){
+            foreach(string sub in new[]{@"bin\cef\cef.win7x64\steamwebhelper.exe",@"bin\cef\cef.win7\steamwebhelper.exe"})add(Path.Combine(Path.GetDirectoryName(path),sub),null);
+        }
+        return d;
+    }
+    static Button Btn(Control f,string text,int x,int y,int w,Action a,bool primary=false){
+        var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=primary?green:Color.White,ForeColor=primary?Color.White:ink,Font=normal,Cursor=Cursors.Hand};
+        b.FlatAppearance.BorderSize=0;b.SetBounds(x,y,w,39);b.Click+=(s,e)=>a();f.Controls.Add(b);return b;
+    }
+    static Label Txt(Control f,string text,int x,int y,int w,int h,Font font,Color fg){
+        var l=new Label{Text=text,Font=font,ForeColor=fg,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};l.SetBounds(x,y,w,h);f.Controls.Add(l);return l;
+    }
+    static string SizeText(long n){double b=n;int i=0;while(b>=1024&&i<4){b/=1024;i++;}return b.ToString(i==0?"0":b>=100?"0":"0.0")+" "+new[]{"B","KB","MB","GB","TB"}[i];}
+    List<Entry> entries=new List<Entry>();
+    DataGridView grid=new DataGridView();
+    Label status,summary,empty;
+    Meter meter;
+    System.Windows.Forms.Timer clock=new System.Windows.Forms.Timer{Interval=1000};
+    long last;bool closed,refreshing,changing;
+    Dictionary<string,Icon> icons=new Dictionary<string,Icon>();
+    string network;
+    static string Net(){
+        const string key=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        var proxy=String.Join(";",new[]{"ProxyEnable","ProxyServer","AutoConfigURL"}.Select(n=>Convert.ToString(Registry.GetValue(key,n,""))));
+        return proxy+"|"+String.Join("|",NetworkInterface.GetAllNetworkInterfaces().Where(i=>i.OperationalStatus==OperationalStatus.Up&&i.NetworkInterfaceType!=NetworkInterfaceType.Loopback).SelectMany(i=>i.GetIPProperties().UnicastAddresses.Select(u=>i.Id+u.Address)).OrderBy(x=>x));
+    }
+    public DesktopApp(){
+        Font=normal;BackColor=paper;Text="应用 IPv6 助手";StartPosition=FormStartPosition.CenterScreen;
+        AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);ClientSize=new Size(1050,625);MinimumSize=new Size(965,420);
+        Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Txt(this,"应用网络",24,14,180,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
+        status=Txt(this,"",203,20,405,36,small,muted);
+        
+        var add=Btn(this,"＋ 添加应用",890,19,135,Choose,true);
+        add.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        if(!admin)Btn(this,"管理员模式",748,19,128,()=>Elevate()).Anchor=add.Anchor;
+        grid.SetBounds(24,128,1001,435);grid.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top|AnchorStyles.Bottom;
+        grid.BackgroundColor=Color.White;grid.BorderStyle=BorderStyle.None;grid.RowHeadersVisible=false;grid.EnableHeadersVisualStyles=false;
+        grid.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;grid.ColumnHeadersHeight=43;
+        grid.ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle{BackColor=Color.FromArgb(227,235,241),ForeColor=muted,Font=small,Alignment=DataGridViewContentAlignment.MiddleCenter,SelectionBackColor=Color.FromArgb(227,235,241),SelectionForeColor=muted};
+        grid.DefaultCellStyle=new DataGridViewCellStyle{Font=normal,ForeColor=ink,SelectionBackColor=Color.FromArgb(228,245,242),SelectionForeColor=ink,Alignment=DataGridViewContentAlignment.MiddleCenter,WrapMode=DataGridViewTriState.False};
+        grid.GridColor=paper;grid.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;grid.ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None;
+        grid.AllowUserToAddRows=grid.AllowUserToDeleteRows=grid.AllowUserToResizeRows=grid.AllowUserToResizeColumns=false;
+        grid.DefaultCellStyle.SelectionBackColor=Color.White;grid.DefaultCellStyle.SelectionForeColor=ink;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;grid.MultiSelect=false;grid.RowTemplate.Height=55;grid.ReadOnly=true;
+        foreach(string label in new[]{"应用","连接模式","IPv4 网速","IPv6 网速","IPv4 流量","IPv6 流量","节点",""}){
+            var col=new DataGridViewTextBoxColumn{HeaderText=label,SortMode=DataGridViewColumnSortMode.NotSortable};
+            grid.Columns.Add(col);
+        }
+        int[] weights={24,14,12,12,12,12,8,5};
+        for(int i=0;i<8;i++){var c=grid.Columns[i];c.AutoSizeMode=DataGridViewAutoSizeColumnMode.Fill;c.FillWeight=weights[i];}
+        grid.Columns[0].DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleLeft;grid.Columns[0].DefaultCellStyle.Padding=new Padding(44,0,0,0);
+        grid.Columns[0].HeaderCell.Style.Alignment=DataGridViewContentAlignment.MiddleLeft;grid.Columns[0].HeaderCell.Style.Padding=new Padding(15,0,0,0);
+        grid.Columns[6].ToolTipText="最近 30 秒收发数据的远端 IP 数";
+        grid.CellPainting+=PaintCell;
+        SetupBar();
+        Controls.Add(grid);empty=Txt(this,"点击「添加应用」选择程序",70,206,890,60,normal,muted);empty.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;empty.TextAlign=ContentAlignment.MiddleCenter;empty.BackColor=Color.White;empty.BringToFront();
+        summary=Txt(this,"",25,573,890,38,small,muted);summary.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
+        Shown+=(s,e)=>Begin();clock.Tick+=(s,e)=>Tick();
+        FormClosing+=(s,e)=>{closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)i.Dispose();};
+    }
+    void PaintCell(object sender,DataGridViewCellPaintingEventArgs e){
+        if(e.RowIndex<0||e.ColumnIndex!=0)return;
+        e.Paint(e.ClipBounds,DataGridViewPaintParts.All);
+        var line=grid.Rows[e.RowIndex].Tag as Line;if(line==null||line.parent){e.Handled=true;return;}var item=line.set[0];Icon i;
+        if(item!=null&&icons.TryGetValue(item.path,out i)&&i!=null){
+            int side=(int)(23*e.Graphics.DpiX/96f);e.Graphics.DrawIcon(i,new Rectangle(e.CellBounds.X+(line.child?22:12),e.CellBounds.Y+(e.CellBounds.Height-side)/2,side,side));
+        }e.Handled=true;
+    }
+    void Save(){if(!verify)Registry.SetValue(Settings,"Selected",entries.Select(x=>x.path).ToArray(),RegistryValueKind.MultiString);}
+    void Add(string p){
+        if(!Valid(p)||entries.Any(x=>x.path.Equals(p,StringComparison.OrdinalIgnoreCase)))return;
+        var item=new Entry(p,TitleFor(p));entries.Add(item);
+        if(!icons.ContainsKey(p))try{icons[p]=Icon.ExtractAssociatedIcon(p);}catch{}
+    }
+    void Elevate(int requested=0){try{
+        string extra=requested==0?"":"--selection="+requested+","+String.Join(",",entries.Select((x,i)=>picked.Contains(x)?i:-1).Where(i=>i>=0));
+        Process.Start(new ProcessStartInfo(Application.ExecutablePath,extra){Verb="runas",UseShellExecute=true});Close();}catch{status.Text="未获得管理员权限";}}
+    void ResetAll(){foreach(var x in entries)x.Set(0);DrawModes();}
+    async void Begin(){
+        if(admin&&!verify)try{meter=new Meter();}catch(Exception ex){status.Text=ex.Message;}
+        if(verify){
+            Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),@"Microsoft\Edge\Application\msedge.exe"));
+            foreach(var home in LauncherRoots())Add(Path.Combine(home,"launcher.exe"));
+            Add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")).Replace('/',Path.DirectorySeparatorChar));
+        }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[])??new string[0])Add(path);
+        last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
+        if(admin&&!verify){
+            var request=Environment.GetCommandLineArgs().FirstOrDefault(s=>s.StartsWith("--selection="));
+            if(request!=null){
+                var parts=request.Substring(12).Split(',');int m;
+                if(parts.Length>=2&&Int32.TryParse(parts[0],out m)&&m>=1&&m<=3){
+                    foreach(var n in parts.Skip(1)){int i;if(Int32.TryParse(n,out i)&&i>=0&&i<entries.Count)picked.Add(entries[i]);}
+                    Selection();
+                    if(picked.Count>0)status.Text="已保留选择，请再点一次「"+modes[m]+"」";
+                }
+            }
+        }
+        if(verify){
+            await CheckUI();
+        }
+    }
+    async void Map(){
+        if(refreshing||meter==null||closed)return;
+        refreshing=true;var apps=entries.ToArray();
+        try{
+            var d=await Task.Run(()=>{
+                var found=new Dictionary<int,Meter.Counter>();
+                foreach(var g in apps.GroupBy(x=>Path.GetFileNameWithoutExtension(x.path),StringComparer.OrdinalIgnoreCase))
+                    foreach(var proc in Process.GetProcessesByName(g.Key))using(proc)try{
+                        string path=proc.MainModule.FileName;
+                        var match=g.FirstOrDefault(x=>x.path.Equals(path,StringComparison.OrdinalIgnoreCase));
+                        if(match!=null)found[proc.Id]=match.c;
+                    }catch{}
+                return found;
+            });
+            if(!closed&&entries.SequenceEqual(apps))meter.targets=d;
+        }catch{}finally{refreshing=false;}
+    }
+    void SwitchNetwork(string current){
+        if(network==current)return;
+        network=current;
+        foreach(var x in entries)x.Fresh();
+    }
+    void Tick(){
+        if(closed)return;
+        bool active=entries.Any(x=>x.mode!=0);
+        
+        bool ok=meter!=null&&meter.listening;
+        if(ok)status.Text=active?"●  监测中     ·     已设置 "+entries.Count(x=>x.mode!=0)+" 个程序":"●  监测中";
+        else if(!admin)status.Text="预览模式   ·   管理员权限可启用监测与控制";
+        else if(meter!=null)status.Text="监测中断";
+        long now=Meter.Clock.ElapsedMilliseconds;double sec=Math.Max(.2,(now-last)/1000.0);last=now;
+        if(entries.Any(x=>x.mode==3)){
+            try{
+                if(!ok)throw new Exception("流量监测不可用");
+                SwitchNetwork(Net());
+                foreach(var item in entries)item.Update(now);
+            }catch(Exception ex){foreach(var item in entries)item.Fresh();status.Text="已允许 IPv4 回退 · "+ex.Message;}
+        }
+        Stats(sec,ok);
+        Map();
+    }
+    [STAThread]static void Main(string[] args){
+        verify=args.Contains("--verify");Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        using(var mutex=new Mutex(false,"Local\\AppV6Board"+(verify?"Test":admin?"Admin":"Preview"))){
+            try{if(!mutex.WaitOne(0)){MessageBox.Show("助手已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
+            try{Application.Run(new DesktopApp());}finally{mutex.ReleaseMutex();}
+        }
+    }
+}
+
+
+
+
+
+
+

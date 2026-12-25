@@ -1,0 +1,7 @@
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& $csc /nologo /target:winexe /platform:x64 /out:MeterTest.exe Gate.cs Meter.cs Preference.cs Probe.cs
+if ($LASTEXITCODE) { throw "MeterTest build failed" }
+& $csc /nologo /target:winexe /platform:x64 /out:GameIPv6-Test.exe Gate.cs Test.cs
+if ($LASTEXITCODE) { throw "Gate test build failed" }

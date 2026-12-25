@@ -1,0 +1,11 @@
+*.exe
+*.bak
+*.result
+*.log
+*.png
+*.txt
+*.pdb
+.vs/
+obj/
+bin/
+snapshot-*/
