@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.IO;
 
-// All addresses, rates, and short-lived learning are per executable, never written to disk.
+// All addresses, node rates, and short-lived learning are per executable, never written to disk.
 sealed class Preference{
     internal sealed class History{
         internal readonly Dictionary<string,long> until=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
@@ -27,18 +27,10 @@ sealed class Preference{
             for(long i=Math.Max(s-5,second+1);i<=s;i++)bins[i%6]=0;
             second=s;bins[s%6]+=bytes;total+=bytes;last=now;
         }
-        public bool Large(long now){
-            if(last<0||now-last>3000)return false;
-            if(total>=20L*1024*1024)return true;
-            long s=now/1000;
-            if(now-start<5000||s-second>1)return false;
-            for(int i=1;i<=5;i++)if(bins[(s-i)%6]<1048576)return false;
-            return true;
-        }
         public long Rate(long now){long s=now/1000;rate=second<s-1?0:bins[(s+5)%6];return rate;}
     }
     sealed class Sample{
-        public IPAddress ip;public int port;public Flow rx=new Flow();
+        public long tcp=-1,udp=-1;public IPAddress ip;public int port;public Flow rx=new Flow();
         public string reason="普通连接";
     }
     sealed class Trial{
@@ -61,10 +53,17 @@ sealed class Preference{
     static bool IsSteam(string h){
         return h.EndsWith(".steamcontent.com")||h=="st.dl.eccdnx.com"||h=="dl.steam.clngaa.com"||h=="xz.pphimalayanrt.com";
     }
-    static bool Known(string h){
-        return IsSteam(h)||h=="autopatchcn.yuanshen.com"||h=="autopatchcn.bhsr.com"||h=="autopatchcn.bh3.com"||h=="autopatchcn.juequling.com"
-            ||h.EndsWith(".bilivideo.com")||h.EndsWith(".bilivideo.cn")||h.EndsWith(".googlevideo.com")||h.EndsWith(".download.windowsupdate.com")||h.EndsWith(".delivery.mp.microsoft.com")
-            ||h=="download.epicgames.com"||h=="epicgames-download1.akamaized.net"||h.EndsWith(".baidupcs.com");
+    public void ImportVideo(List<string[]> rows,long now){
+        foreach(var group in rows.GroupBy(row=>row[0])){
+            if(!Video(group.Key)||!group.Any(row=>{IPAddress ip;Sample f;return IPAddress.TryParse(row[1],out ip)&&flows.TryGetValue(new IPEndPoint(ip,443),out f)&&f.rx.last>=0&&now-f.rx.last<30000;}))continue;
+            foreach(var row in group)Observe(group.Key,row[1],now);
+        }
+    }
+    public static bool Video(string h){return h.EndsWith(".bilivideo.com")||h.EndsWith(".bilivideo.cn")||h.EndsWith(".bilivideo.net")||h.EndsWith(".googlevideo.com");}
+    public IPEndPoint[] Udp=new IPEndPoint[0];
+    public string Summary(long now){
+        var recent=flows.Values.Where(f=>f.rx.last>=0&&now-f.rx.last<30000).ToList();
+        return "DNS域名数="+dns.Count+" UDP443节点="+recent.Count(f=>f.udp>=0&&now-f.udp<30000)+" "+String.Join(" ",recent.GroupBy(f=>f.reason).Select(g=>g.Key+"="+g.Count()));
     }
     static bool Protected(string h){
         return h.EndsWith(".steamserver.net")||h.EndsWith(".steampowered.com")||h=="steamcommunity.com"||h.EndsWith(".steamcommunity.com")||
@@ -86,11 +85,11 @@ sealed class Preference{
             if(Public(ip)&&(a.Count<32||a.ContainsKey(ip)))a[ip]=now;
         }
     }
-    public void Record(IPAddress ip,int port,int bytes,long now){
+    public void Record(IPAddress ip,int port,int bytes,long now,bool udp=false){
         if(!Public(ip)||bytes<=0||(port!=80&&port!=443))return;
         var ep=new IPEndPoint(ip,port);Sample f;
         if(!flows.TryGetValue(ep,out f)){if(flows.Count>=1024)return;flows[ep]=f=new Sample{ip=ip,port=port};}
-        f.rx.Add(now,bytes);
+        if(udp)f.udp=now;else f.tcp=now;f.rx.Add(now,bytes);
     }
     public void Decode(IntPtr data,int count,long now){
         int i=0;while(i+2<=count&&Marshal.ReadInt16(data,i)!=0)i+=2;
@@ -123,39 +122,49 @@ sealed class Preference{
         }
         foreach(var key in flows.Where(p=>now-p.Value.rx.last>120000).Select(p=>p.Key).ToList())flows.Remove(key);
         foreach(var key in trials.Where(p=>now>Math.Max(p.Value.cool,p.Value.next)+120000).Select(p=>p.Key).ToList())trials.Remove(key);
+        // Prepare siblings of a verified IPv6 flow, even before any IPv4 payload arrives.
+        foreach(var map in dns.Values){
+            foreach(int port in new[]{443,80}){
+                if(!map.Keys.Any(ip=>{Sample match;return ip.AddressFamily==AddressFamily.InterNetworkV6&&flows.TryGetValue(new IPEndPoint(ip,port),out match)&&now-match.rx.last<4000;}))continue;
+                foreach(var ip in map.Keys.Where(ip=>ip.AddressFamily==AddressFamily.InterNetwork)){
+                    var ep=new IPEndPoint(ip,port);
+                    if(!flows.ContainsKey(ep)&&flows.Count<1024)flows[ep]=new Sample{ip=ip,port=port};
+                }
+            }
+        }
         var byIp=dns.SelectMany(pair=>pair.Value.Keys.Select(ip=>new{ip,pair.Key})).ToLookup(x=>x.ip,x=>x.Key);
-        int probes=0;
+        var udpRules=new HashSet<IPEndPoint>();int probes=0;
         foreach(var pair in flows){
             Sample f=pair.Value;var hosts=byIp[f.ip].ToArray();
             if(hosts.Length!=1){f.reason=hosts.Length==0?"未匹配域名":"共享 IP · 保留";continue;}
             string host=hosts[0],key=host+":"+f.port;
             if(Protected(host)||(steam&&!IsSteam(host))){f.reason="受保护 · 保留";continue;}
             bool v6=f.ip.AddressFamily==AddressFamily.InterNetworkV6;
-            bool large=f.rx.Large(now);
-            if(v6&&large)history.Learn(key,now);
-            bool known=Known(host),learned=history.Has(key,now);
-            if(v6){f.reason=large?"IPv6 下载":"IPv6 直连";continue;}
-            if(!known&&!large&&!learned){f.reason="普通连接";continue;}
+            bool video=Video(host)&&f.port==443;
+            if(f.rx.last>=0&&!video&&(f.tcp<0||now-f.tcp>30000)){f.reason="UDP · 保留";continue;}
+            if(v6){f.reason="IPv6 直连";continue;}
             Trial t;
             if(!trials.TryGetValue(key,out t)){if(trials.Count>=384)continue;trials[key]=t=new Trial();}
             if(t.cool>now){f.reason="回退双栈 · 冷却";continue;}
             var addrs=dns[host];
-            long received=-1;
+            long received=-1,udp6=-1;
             foreach(var ip in addrs.Keys.Where(x=>x.AddressFamily==AddressFamily.InterNetworkV6)){
                 Sample other;
-                if(flows.TryGetValue(new IPEndPoint(ip,f.port),out other))received=Math.Max(received,other.rx.last);
+                if(flows.TryGetValue(new IPEndPoint(ip,f.port),out other)){received=Math.Max(received,video?other.rx.last:other.tcp);udp6=Math.Max(udp6,other.udp);}
             }
+            bool live=video&&received>=0&&now-received<30000;
+            if(live){t.job=null;t.until=received+30000;}
             if(t.until!=0&&now>=t.until){
-                t.until=0;t.cool=now+600000;t.job=null;f.reason="回退双栈 · 冷却";continue;
+                t.until=0;t.cool=now+(video?30000:600000);t.job=null;f.reason="回退双栈 · 冷却";continue;
             }
             if(t.until==0){
-                if(now-f.rx.last>5000){f.reason="等待新流量";continue;}
+                if((f.rx.last<0||now-f.rx.last>5000)&&(received<0||now-received>=4000)){f.reason="等待新流量";continue;}
                 if(received>=0&&now-received<4000){
                     t.job=null;
                 }else{
                     if(t.job!=null&&t.job.IsCompleted){
                         var ip=t.job.Result;t.job=null;
-                        if(ip==null){t.cool=now+600000;f.reason="IPv6 未验证 · 保留";continue;}
+                        if(ip==null){t.cool=now+(video?30000:600000);f.reason="IPv6 未验证 · 保留";continue;}
                         addrs[ip]=now;
                     }else{
                         f.reason="等待 IPv6 验证";
@@ -165,17 +174,20 @@ sealed class Preference{
                 }
                 t.started=now;t.until=now+4000;
             }
-            if(received>=t.started&&now-received<4000){
+            if(!video&&received>=t.started&&now-received<4000){
                 t.until=received+5000;
-                if(large)history.Learn(key,now);
+
             }
-            f.reason=known?"下载节点 · 优先 IPv6":learned?"已学习 · 优先 IPv6":"大流量 · 优先 IPv6";
-            if(selected.Count<32)selected.Add(pair.Key);
+            f.reason="双栈 · 优先 IPv6";
+            if(selected.Count>=32){f.reason="达到节点上限";continue;}
+            selected.Add(pair.Key);
+            if(video&&udp6>=0&&now-udp6<30000){udpRules.Add(pair.Key);f.reason="视频 TCP+UDP · 优先 IPv6";}
+            else if(video)f.reason="视频 TCP · 优先 IPv6";
         }
-        return selected.OrderBy(x=>x.ToString()).ToArray();
+        Udp=udpRules.OrderBy(x=>x.ToString()).ToArray();return selected.OrderBy(x=>x.ToString()).ToArray();
     }
     public IEnumerable<string[]> Details(long now){
-        foreach(var f in flows.Values.Where(x=>now-x.rx.last<30000)){
+        foreach(var f in flows.Values.Where(x=>x.rx.last>=0&&now-x.rx.last<30000)){
             var host=dns.Where(p=>p.Value.ContainsKey(f.ip)).Select(p=>p.Key).FirstOrDefault();
             yield return new[]{host??"—",new IPEndPoint(f.ip,f.port).ToString(),f.reason,f.rx.Rate(now).ToString(),f.rx.total.ToString()};
         }
@@ -190,6 +202,7 @@ sealed class Preference{
         if(p.Candidates(15).Length!=0)throw new Exception("Steam CM");
         p=new Preference("steam.exe",h,true);
         p.Observe("st.dl.eccdnx.com",answer,1);p.Record(ip4,80,1200,10);
+
         if(p.Candidates(11).Length!=0)throw new Exception("unverified");
         p.Record(ip6,80,1200,12);
         if(p.Candidates(13).Single().Port!=80)throw new Exception("known CDN");
@@ -199,14 +212,21 @@ sealed class Preference{
         if(p.Candidates(8202).Length!=0)throw new Exception("cooldown");
         p=new Preference("browser.exe",h,true);
         p.Observe("media.example.org",answer,0);p.Record(ip6,443,100,3500);
-        for(int i=0;i<5;i++)p.Record(ip4,443,1048576,i*1000);
-        if(p.Candidates(4999).Length!=0||p.Candidates(5000).Length!=1)throw new Exception("rate");
-        p.Record(ip6,443,1048576,5100);p.Candidates(5101);
-        if(!h.Has("media.example.org:443",5102))throw new Exception("learn");
+        if(p.Candidates(3500).Length!=1)throw new Exception("preference before IPv4");
+        p.Record(ip4,443,1,3501);
+        if(p.Candidates(3502).Length!=1)throw new Exception("one byte");
         p=new Preference("browser.exe",h,true);
         p.Observe("large.example.org",answer,1);p.Record(ip4,443,20<<20,20);p.Record(ip6,443,100,21);
         if(p.Candidates(22).Length!=1)throw new Exception("total");
         p.Observe("login.example.org",answer,23);
         if(p.Candidates(24).Length!=0)throw new Exception("shared IP");
+        p=new Preference("msedge.exe",h,true);
+
+        p.Record(ip4,443,2048,10,true);
+        p.ImportVideo(new List<string[]>{new[]{"cdn.bilivideo.com",ip4.ToString()},new[]{"cdn.bilivideo.com",ip6.ToString()}},10);
+        if(p.Candidates(11).Length!=0)throw new Exception("UDP unverified");
+        p.Record(ip6,443,4096,20,true);
+        if(p.Candidates(21).Length!=1||p.Udp.Length!=1||p.Candidates(18000).Length!=1)throw new Exception("video gap");
+        if(p.Candidates(30021).Length!=0||p.Udp.Length!=0)throw new Exception("video fallback");
     }
 }

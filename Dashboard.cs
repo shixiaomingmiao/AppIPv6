@@ -14,7 +14,45 @@ using System.Net.NetworkInformation;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 
+static class TraceLocal {
+    public static bool enabled;
+    public static readonly string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6","Logs");
+    public static void Write(string msg){
+        if(!enabled)return;
+        try{
+            Directory.CreateDirectory(dir);
+            var now=DateTime.Now;
+            string file=Path.Combine(dir,"network-"+now.ToString("yyyyMMdd")+".log");
+            if(!File.Exists(file)){
+                foreach(var old in Directory.GetFiles(dir,"network-????????.log"))
+                    if(Regex.IsMatch(Path.GetFileName(old),@"^network-\d{8}\.log$")&&File.GetLastWriteTime(old).Date<now.Date.AddDays(-6))File.Delete(old);
+            }else if(new FileInfo(file).Length>=8388608)return;
+            File.AppendAllText(file,now.ToString("HH:mm:ss.fff")+" "+msg+Environment.NewLine,System.Text.Encoding.UTF8);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+}
 class Entry {
+    readonly Queue<long[]> window=new Queue<long[]>();
+    public long four,six,nextLog;
+    public string rules {get{return "TCP规则="+lastIps.Length+" UDP规则="+lastUdp.Length;}}
+    public static string State(long v4,long v6){
+        if(v4+v6==0)return "等待流量";
+        if(v4==0)return "仅 IPv6";
+        if(v6==0)return "仅 IPv4";
+        return v6==v4?"双栈均衡":v6>v4?"IPv6 优先":"IPv4 优先";
+    }
+    public void Log(string msg){TraceLocal.Write(Path.GetFileName(path)+" "+msg);}
+    void ClearWindow(){window.Clear();four=six=nextLog=0;lock(c){a=c.v4;b=c.v6;}}
+    public void Sample(long now,long u,long v){
+        window.Enqueue(new[]{now,u,v});four+=u;six+=v;
+        while(window.Count>0&&now-window.Peek()[0]>=15000){var z=window.Dequeue();four-=z[1];six-=z[2];}
+        if(now>=nextLog&&four+six>0){
+            nextLog=now+15000;string detail="";
+            lock(c)if(c.pref!=null)detail=rules+" "+c.pref.Summary(now);
+            Log("近15秒 "+State(four,six)+" IPv4_B="+four+" IPv6_B="+six+" IPv6="+(100.0*six/(four+six)).ToString("F1")+"% "+detail);
+        }
+    }
+    IPEndPoint[] lastUdp=new IPEndPoint[0];
     public string path,title;
     public Meter.Counter c=new Meter.Counter();
     public long a,b;
@@ -24,30 +62,30 @@ class Entry {
     public void Fresh(){
         if(mode!=3)return;
         if(rule!=null){rule.Dispose();rule=null;}
-        lock(c)c.pref=new Preference(path,history);
+        ClearWindow();lastUdp=new IPEndPoint[0];lock(c)c.pref=new Preference(path,history);
         lastIps=new IPEndPoint[0];
     }
     public void Update(long now){
         if(mode!=3)return;
-        IPEndPoint[] ips;lock(c)ips=c.pref.Candidates(now);
-        if(ips.SequenceEqual(lastIps)&&(rule==null||rule.Renew()))return;
+        IPEndPoint[] ips,udp;lock(c){ips=c.pref.Candidates(now);udp=c.pref.Udp;}
+        if(udp.SequenceEqual(lastUdp)&&ips.SequenceEqual(lastIps)&&(rule==null||rule.Renew()))return;
         if(rule!=null){rule.Dispose();rule=null;}
         lastIps=new IPEndPoint[0];
-        if(ips.Length!=0){rule=new Gate(new[]{path},ips.Select(x=>x.Address).ToArray(),false,true,ips);rule.Renew();}
-        lastIps=ips;
+        if(ips.Length!=0){rule=new Gate(new[]{path},ips.Select(x=>x.Address).ToArray(),false,true,ips,udp);rule.Renew();}
+        lastIps=ips;lastUdp=udp;lock(c)Log(rules+" "+c.pref.Summary(now));
     }
     public Entry(string p,string name){path=p;title=name;}
     public void Set(int m){
         if(mode==m)return;
         Gate next=m==0||m==3?null:new Gate(new[]{path},new IPAddress[]{null},m==1);
         try{if(rule!=null)rule.Dispose();}catch{if(next!=null)next.Dispose();throw;}
-        mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path,history):null;
+        ClearWindow();lastUdp=new IPEndPoint[0];Log("模式="+new[]{"不限制","仅IPv4","仅IPv6","智能切换"}[m]);mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path,history):null;
     }
 }
 partial class DesktopApp:Form{
     const string Settings=@"HKEY_CURRENT_USER\Software\AppIPv6";
     static string[] modes={"不限制","仅 IPv4","仅 IPv6","智能切换"};
-    static Color ink=Color.FromArgb(25,43,61),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(242,246,249),muted=Color.FromArgb(85,103,122);
+    static Color ink=Color.FromArgb(15,30,45),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(246,248,250),muted=Color.FromArgb(54,70,88);
     static Font small=new Font("Microsoft YaHei UI",9),normal=new Font("Microsoft YaHei UI",10),heavy=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
     static bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     static bool verify;
@@ -102,7 +140,7 @@ partial class DesktopApp:Form{
         return d;
     }
     static Button Btn(Control f,string text,int x,int y,int w,Action a,bool primary=false){
-        var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=primary?green:Color.White,ForeColor=primary?Color.White:ink,Font=normal,Cursor=Cursors.Hand};
+        var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=primary?green:Color.White,ForeColor=primary?Color.White:ink,Font=normal};
         b.FlatAppearance.BorderSize=0;b.SetBounds(x,y,w,39);b.Click+=(s,e)=>a();f.Controls.Add(b);return b;
     }
     static Label Txt(Control f,string text,int x,int y,int w,int h,Font font,Color fg){
@@ -122,16 +160,20 @@ partial class DesktopApp:Form{
         var proxy=String.Join(";",new[]{"ProxyEnable","ProxyServer","AutoConfigURL"}.Select(n=>Convert.ToString(Registry.GetValue(key,n,""))));
         return proxy+"|"+String.Join("|",NetworkInterface.GetAllNetworkInterfaces().Where(i=>i.OperationalStatus==OperationalStatus.Up&&i.NetworkInterfaceType!=NetworkInterfaceType.Loopback).SelectMany(i=>i.GetIPProperties().UnicastAddresses.Select(u=>i.Id+u.Address)).OrderBy(x=>x));
     }
+    static float scale;
+    static int Px(int x){return (int)Math.Round(x*scale);}
     public DesktopApp(){
+        scale=GetDpiForSystem()/96f;
+        SuspendLayout();
         Font=normal;BackColor=paper;Text="应用 IPv6 助手";StartPosition=FormStartPosition.CenterScreen;
-        AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);ClientSize=new Size(1050,625);MinimumSize=new Size(965,420);
+        AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(1050,625);MinimumSize=new Size(965,420);
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Txt(this,"应用网络",24,14,180,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
-        status=Txt(this,"",203,20,405,36,small,muted);
+        InitLights();status=Txt(this,"",345,20,admin?290:159,36,small,muted);
 
         var add=Btn(this,"＋ 添加应用",890,19,135,Choose,true);
         add.Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        if(!admin)Btn(this,"管理员模式",748,19,128,()=>Elevate()).Anchor=add.Anchor;
+        if(!admin)Btn(this,"管理员模式",613,19,128,()=>Elevate()).Anchor=add.Anchor;
         grid.SetBounds(24,128,1001,435);grid.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top|AnchorStyles.Bottom;
         grid.BackgroundColor=Color.White;grid.BorderStyle=BorderStyle.None;grid.RowHeadersVisible=false;grid.EnableHeadersVisualStyles=false;
         grid.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;grid.ColumnHeadersHeight=43;
@@ -153,18 +195,26 @@ partial class DesktopApp:Form{
         SetupBar();
         Controls.Add(grid);empty=Txt(this,"点击「添加应用」选择程序",70,206,890,60,normal,muted);empty.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;empty.TextAlign=ContentAlignment.MiddleCenter;empty.BackColor=Color.White;empty.BringToFront();
         summary=Txt(this,"",25,573,890,38,small,muted);summary.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
+        Btn(this,"本地日志",903,573,122,()=>{
+            try{Directory.CreateDirectory(TraceLocal.dir);Process.Start("explorer.exe",TraceLocal.dir);}catch{MessageBox.Show("无法打开日志目录");}
+        }).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+        summary.Width=855;
+        ResumeLayout(false);Scale(new SizeF(scale,scale));
+        grid.RowTemplate.Height=Px(55);grid.ColumnHeadersHeight=Px(43);grid.Columns[8].Width=Px(42);
+        grid.Columns[0].DefaultCellStyle.Padding=new Padding(Px(44),0,0,0);
+        PerformLayout();
         Shown+=(s,e)=>Begin();clock.Tick+=(s,e)=>Tick();
-        FormClosing+=(s,e)=>{closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)i.Dispose();};
+        FormClosing+=(s,e)=>{closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)if(i!=null)i.Dispose();foreach(var folder in folders.Values)if(folder.image!=null)folder.image.Dispose();};
     }
     void PaintCell(object sender,DataGridViewCellPaintingEventArgs e){
         if(e.RowIndex<0||e.ColumnIndex!=0)return;
         e.Paint(e.ClipBounds,DataGridViewPaintParts.All);
-        var line=grid.Rows[e.RowIndex].Tag as Line;if(line==null||line.parent){e.Handled=true;return;}var item=line.set[0];Icon i;
+        var line=grid.Rows[e.RowIndex].Tag as Line;if(line!=null&&line.parent)PaintFolder(e.Graphics,e.CellBounds,line);if(line==null||line.parent){e.Handled=true;return;}var item=line.set[0];Icon i;
         if(item!=null&&icons.TryGetValue(item.path,out i)&&i!=null){
-            int side=(int)(23*e.Graphics.DpiX/96f);e.Graphics.DrawIcon(i,new Rectangle(e.CellBounds.X+(line.child?22:12),e.CellBounds.Y+(e.CellBounds.Height-side)/2,side,side));
+            int side=(int)(23*e.Graphics.DpiX/96f);e.Graphics.DrawIcon(i,new Rectangle(e.CellBounds.X+Px(line.child?22:12),e.CellBounds.Y+(e.CellBounds.Height-side)/2,side,side));
         }e.Handled=true;
     }
-    void Save(){if(!verify)Registry.SetValue(Settings,"Selected",entries.Select(x=>x.path).ToArray(),RegistryValueKind.MultiString);}
+    void Save(){Persist();if(!verify)Registry.SetValue(Settings,"Selected",entries.Select(x=>x.path).ToArray(),RegistryValueKind.MultiString);}
     void Add(string p){
         if(!Valid(p)||entries.Any(x=>x.path.Equals(p,StringComparison.OrdinalIgnoreCase)))return;
         var item=new Entry(p,TitleFor(p));entries.Add(item);
@@ -181,7 +231,7 @@ partial class DesktopApp:Form{
             foreach(var home in LauncherRoots())Add(Path.Combine(home,"launcher.exe"));
             Add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")).Replace('/',Path.DirectorySeparatorChar));
         }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[] ?? Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6","Selected",null) as string[])??new string[0])Add(path);
-        last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
+        if(!verify)RestoreLayout();last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
         if(admin&&!verify&&meter!=null&&meter.listening&&Environment.GetCommandLineArgs().Contains("--steam-smart")){
             var steamApps=entries.Where(x=>String.Equals(Path.GetFileName(x.path),"steam.exe",StringComparison.OrdinalIgnoreCase)||String.Equals(Path.GetFileName(x.path),"steamwebhelper.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
             if(steamApps.Length>0){
@@ -202,7 +252,7 @@ partial class DesktopApp:Form{
             }
         }
         if(verify){
-            await CheckUI();
+            try{await CheckUI();}catch(Exception error){File.WriteAllText("group-test.txt",error.ToString());Environment.Exit(8);}
         }
     }
     async void Map(){
@@ -224,33 +274,35 @@ partial class DesktopApp:Form{
     }
     void SwitchNetwork(string current){
         if(network==current)return;
-        network=current;
+        network=current;TraceLocal.Write("网络环境变化，重置节点");
         foreach(var x in entries)x.Fresh();
     }
     void Tick(){
         if(closed)return;
-        bool active=entries.Any(x=>x.mode!=0);
+        CheckLights();bool active=entries.Any(x=>x.mode!=0);
 
         bool ok=meter!=null&&meter.listening;
         if(ok)status.Text=active?"●  监测中     ·     已设置 "+entries.Count(x=>x.mode!=0)+" 个程序":"●  监测中";
-        else if(!admin)status.Text="预览模式   ·   管理员权限可启用监测与控制";
+        else if(!admin)status.Text="预览模式";
         else if(meter!=null)status.Text="监测中断";
         long now=Meter.Clock.ElapsedMilliseconds;double sec=Math.Max(.2,(now-last)/1000.0);last=now;
         if(entries.Any(x=>x.mode==3)){
             try{
                 if(!ok)throw new Exception("流量监测不可用");
                 SwitchNetwork(Net());
-                foreach(var item in entries)item.Update(now);
-            }catch(Exception ex){foreach(var item in entries)item.Fresh();status.Text="已允许 IPv4 回退 · "+ex.Message;}
+                VideoCache(now);foreach(var item in entries)item.Update(now);
+            }catch(Exception ex){TraceLocal.Write("回退 "+ex.GetType().Name);foreach(var item in entries)item.Fresh();status.Text="已允许 IPv4 回退 · "+ex.Message;}
         }
         Stats(sec,ok);
         Map();
     }
+    [DllImport("user32.dll")]static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
     [STAThread]static void Main(string[] args){
-        verify=args.Contains("--verify");Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        SetProcessDPIAware();verify=args.Contains("--verify");Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         using(var mutex=new Mutex(false,"Local\\AppV6Board"+(verify?"Test":admin?"Admin":"Preview"))){
             try{if(!mutex.WaitOne(0)){MessageBox.Show("助手已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
-            try{Application.Run(new DesktopApp());}finally{mutex.ReleaseMutex();}
+            try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动 v-lights");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
         }
     }
 }
