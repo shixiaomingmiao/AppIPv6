@@ -7,20 +7,8 @@
 把下面整段发给能操作你电脑的 AI Agent，例如 Codex 或 DeepSeek Harness。
 
 ```text
-请在我的 Windows 电脑上安装「应用 IPv6 助手」AppIPv6。
-项目地址 https://github.com/shixiaomingmiao/AppIPv6
-
-第一步必须先问我「你想把应用 IPv6 助手安装在哪个文件夹？」并等待我回复。
-在我确定安装位置之前，不要下载、编译、安装或创建文件。不要替我选择盘符。
-如果我只给了盘符或公共目录，请告诉我拟使用的 AppIPv6 子目录并确认完整路径。
-
-确认后请完成以下工作。
-1. 检查 Windows x64、.NET Framework 4.8 和系统 C# 编译器是否可用。
-2. 从上述 GitHub 仓库获取默认分支的源码，使用新的临时目录。优先使用 git clone，没有 Git 时可下载 GitHub 的源码 ZIP。
-3. 阅读 README.md、build.ps1 和 install.ps1。检查安装目录和桌面快捷方式，遇到同名文件或已有安装先问我，不覆盖、不删除。
-4. 用 PowerShell 运行仓库中的 install.ps1，将我确认的完整路径作为 -InstallDir 参数传入。创建桌面快捷方式。如需管理员授权由我确认，不要关闭系统安全功能。
-5. 核对编译结果和安装文件的 SHA-256，检查桌面快捷方式指向正确，启动程序确认主界面正常。保持所有应用不限制，不要更改我的代理、VPN、DNS 或开机启动项。
-6. 完成后只告诉我安装位置、快捷方式和首次使用方法。若失败，说明原因和已完成的步骤。
+请帮我安装 https://github.com/shixiaomingmiao/AppIPv6 并创建桌面快捷方式。
+运行仓库的 install.ps1，用 -InstallDir 指定我提供的目录，未指定时使用 "$env:LOCALAPPDATA\Programs\AppIPv6"。安装后验证程序能正常启动。
 ```
 
 也可以手动安装。在解压后的项目根目录打开 PowerShell，执行下面的命令，按提示输入专用空文件夹的完整路径。
