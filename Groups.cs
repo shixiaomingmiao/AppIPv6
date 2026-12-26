@@ -156,7 +156,7 @@ partial class DesktopApp{
             string[] vals={SizeText((long)(totals[0]/sec))+"/s",SizeText((long)(totals[1]/sec))+"/s",SizeText(totals[2]),SizeText(totals[3]),a.SelectMany(x=>peers[x]).Distinct().Count().ToString()};
             for(int j=0;j<5;j++)if(Convert.ToString(r.Cells[j+2].Value)!=vals[j])r.Cells[j+2].Value=vals[j];
         }
-        summary.Text=entries.Select(GroupOf).Distinct(StringComparer.OrdinalIgnoreCase).Count()+" 个应用   ·   "+entries.Count+" 个程序     "+(ok?"本次收发    IPv4  "+SizeText(total4)+"     IPv6  "+SizeText(total6)+"     ·     ":"")+"节点按近 30 秒远端 IP 去重";
+        summary.Text=entries.Select(GroupOf).Distinct(StringComparer.OrdinalIgnoreCase).Count()+" 个应用   ·   "+entries.Count+" 个程序     "+(ok?"本次收发    IPv4  "+SizeText(total4)+"     IPv6  "+SizeText(total6):"");
     }
 
     void ShowNodes(Entry[] apps){
@@ -231,7 +231,7 @@ partial class DesktopApp{
                 }
             });
             Btn(f,"取消",496,519,110,()=>f.Close());
-            Btn(f,"添加",618,519,128,()=>{foreach(string p in chosen)Add(p);Save();Refill();f.Close();},true);
+            Btn(f,"添加",618,519,128,()=>{AddChosen(chosen);f.Close();},true);
             f.Shown+=async(s,e)=>{
                 try{var results=await Task.Run(()=>{var d=Inventory();foreach(var p in d.Keys)Key(p);return d;});if(f.IsDisposed||!f.Visible)return;
                     foreach(var pair in results)if(!entries.Any(x=>x.path.Equals(pair.Key,StringComparison.OrdinalIgnoreCase)))all[pair.Key]=pair.Value;
@@ -253,7 +253,7 @@ partial class DesktopApp{
         }}finally{changing=false;}
     }
     async Task CheckUI(){
-        Preference.Test();var testEntry=new Entry("demo","demo");
+        Preferences();Download();Preference.Test();var testEntry=new Entry("demo","demo");
         testEntry.Sample(0,10,0);testEntry.Sample(1000,0,20);testEntry.Sample(15000,0,0);
         if(testEntry.four!=0||testEntry.six!=20||Entry.State(10,20)!="IPv6 优先"||Entry.State(20,10)!="IPv4 优先")throw new Exception("window");
         var all=await Task.Run(()=>Inventory());
@@ -291,6 +291,19 @@ partial class DesktopApp{
         if(DropKey(src,detachTest.PointToScreen(new Point(5,5)),detachTest,out hit)!="-")throw new Exception("detach target");
         if(DropKey(line,grid.PointToScreen(new Point(box.X+8,box.Y+8)),detachTest,out hit)!=null)throw new Exception("cancel");
         if((string)row.Cells[1].Value!="智能切换")throw new Exception("mode label");
+        var child=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).First(t=>t.child);
+        for(int pass=0;pass<12;pass++){
+            PrepareMenu(pass%2==0?child:line);actions.Show(grid,new Point(Px(88),Px(60)));
+            if(pass==0)using(var image=new Bitmap(actions.Width,actions.Height)){actions.DrawToBitmap(image,actions.ClientRectangle);image.Save("menu-test.png");}
+            actions.Close(ToolStripDropDownCloseReason.AppClicked);
+            if(actions.IsDisposed)throw new Exception("disposed menu");
+        }
+        int oldHeight=grid.Height;grid.Height=Px(170);
+        if(SystemInformation.MouseWheelScrollLines!=0){
+            ScrollDrag(-120);if(grid.FirstDisplayedScrollingRowIndex<=0)throw new Exception("wheel down");
+            ScrollDrag(120);
+        }
+        grid.FirstDisplayedScrollingRowIndex=0;grid.Height=oldHeight;
         Lamp(lamp4,true);Lamp(lamp6,false);
         using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,new Rectangle(Point.Empty,Size));bmp.Save("groups.png");}foreach(var z in line.set){z.mode=0;z.six=0;}
         RemoveSet(picked.ToArray());if(picked.Count!=0||grid.Rows.Count!=n-1)throw new Exception("remove");
@@ -310,6 +323,6 @@ partial class DesktopApp{
             foreach(int m in new[]{3,1,2}){dummy.Set(m);SwitchNetwork("changed"+m);if(dummy.mode!=m)throw new Exception("mode lost");}
             dummy.Set(0);entries.Remove(dummy);
         }
-        File.WriteAllText("group-test.txt", "drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        File.WriteAllText("group-test.txt", "settings UI, download UI, menu reopen, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }

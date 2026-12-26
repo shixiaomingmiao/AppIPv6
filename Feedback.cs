@@ -73,6 +73,27 @@ partial class DesktopApp {
         if(line.key==source.key||(!line.parent&&!line.child))return null;
         row=hit.RowIndex;return line.key;
     }
+    sealed class DragInput:IMessageFilter {
+        public Action<int> wheel;
+        public Action<bool> finish;
+        public bool PreFilterMessage(ref Message m){
+            if(m.Msg==0x20A){wheel((short)(m.WParam.ToInt64()>>16));return true;}
+            if(m.Msg==0x100&&m.WParam.ToInt64()==27){finish(false);return true;}
+            if(m.Msg==0x202)finish(true);
+            if(m.Msg==0x204)finish(false);
+            return m.Msg==0x200;
+        }
+    }
+    int wheelRemainder;
+    void ScrollDrag(int delta){
+        wheelRemainder+=delta;
+        int steps=wheelRemainder/120;wheelRemainder%=120;
+        int top=grid.FirstDisplayedScrollingRowIndex;
+        if(top<0||steps==0||grid.DisplayedRowCount(false)>=grid.Rows.Count)return;
+        int lines=SystemInformation.MouseWheelScrollLines;
+        if(lines<0)lines=Math.Max(1,grid.DisplayedRowCount(false)-1);
+        grid.FirstDisplayedScrollingRowIndex=Math.Max(0,Math.Min(grid.Rows.Count-1,top-steps*lines));
+    }
     Button detachTest;
     void WireDrag(Button detach){
         detachTest=detach;
@@ -89,50 +110,58 @@ partial class DesktopApp {
             var line=(Line)grid.Rows[hit.RowIndex].Tag;
             if(!line.parent){active=line;start=e.Location;}
         };
-        Line moving=null;string result=null;
-        grid.AllowDrop=detach.AllowDrop=true;
-        foreach(Control c in new Control[]{grid,detach}){
-            DragEventHandler over=(s,e)=>{
-                int row;
-                e.Effect=moving!=null&&DropKey(moving,new Point(e.X,e.Y),detach,out row)!=null?DragDropEffects.Move:DragDropEffects.None;
-            };
-            c.DragEnter+=over;c.DragOver+=over;
-            c.DragDrop+=(s,e)=>{
-                if(moving==null)return;
-                int row;result=DropKey(moving,new Point(e.X,e.Y),detach,out row);
-                e.Effect=result==null?DragDropEffects.None:DragDropEffects.Move;
-            };
-        }
+        var pulse=new System.Windows.Forms.Timer{Interval=16};
+        Ghost ghost=null;Line moving=null;Label hint=null;
+        var input=new DragInput();
+        int edgeTicks=0;
+        Action frame=()=>{
+            if(moving==null)return;
+            var item=moving;
+            var p=Control.MousePosition;var local=grid.PointToClient(p);
+            int direction=local.Y<grid.ColumnHeadersHeight+Px(16)?1:local.Y>grid.Height-Px(18)?-1:0;
+            if(!grid.ClientRectangle.Contains(local)||direction==0)edgeTicks=0;
+            else if(++edgeTicks>=14){
+                edgeTicks=0;
+                int top=grid.FirstDisplayedScrollingRowIndex;
+                if(top>=0&&grid.DisplayedRowCount(false)<grid.Rows.Count)
+                    grid.FirstDisplayedScrollingRowIndex=Math.Max(0,Math.Min(grid.Rows.Count-1,top-direction));
+            }
+            var bounds=Screen.FromPoint(p).WorkingArea;
+            ghost.Location=new Point(p.X+ghost.Width+Px(20)>bounds.Right?p.X-ghost.Width-Px(16):p.X+Px(16),p.Y+ghost.Height+Px(20)>bounds.Bottom?p.Y-ghost.Height-Px(16):p.Y+Px(16));
+            ghost.Opacity=Math.Min(.97,ghost.Opacity+.06);
+            int row;string key=DropKey(item,p,detach,out row);
+            if(row!=marked){marked=row;grid.Invalidate();}
+            detach.BackColor=key=="-"?green:Color.White;detach.ForeColor=key=="-"?Color.White:ink;
+            ghost.BackColor=key==null?ink:green;
+            hint.Text=key==null?"拖到分组上方  ·  Esc 取消":key=="-"?"松手移出分组":"松手加入  ·  "+Title(key);
+        };
+
+        input.wheel=delta=>{ScrollDrag(delta);frame();};
+        input.finish=commit=>{
+            if(moving==null)return;
+            var item=moving;moving=null;
+            Application.RemoveMessageFilter(input);pulse.Stop();
+            int row;string target=commit?DropKey(item,Control.MousePosition,detach,out row):null;
+            ghost.Hide();ghost.Dispose();ghost=null;marked=-1;
+            grid.Capture=false;grid.Invalidate();detach.BackColor=Color.White;detach.ForeColor=ink;
+            if(target!=null&&!closed)BeginInvoke(new Action(()=>{if(!closed)MoveItems(item.set,target);}));
+        };
+        pulse.Tick+=(o,a)=>{
+            if(!grid.Capture)input.finish(false);
+            else if((Control.MouseButtons&MouseButtons.Left)==0)input.finish(true);
+            else frame();
+        };
+        Deactivate+=(s,e)=>input.finish(false);
+        FormClosing+=(s,e)=>{input.finish(false);pulse.Dispose();};
         grid.MouseMove+=(s,e)=>{
             if(active==null||e.Button!=MouseButtons.Left||dragged||Math.Abs(e.X-start.X)+Math.Abs(e.Y-start.Y)<Px(6))return;
-            dragged=true;moving=active;active=null;result=null;
-            var item=moving;
-            using(var ghost=new Ghost())
-            using(var pulse=new System.Windows.Forms.Timer{Interval=16}){
-                ghost.ClientSize=new Size(Px(280),Px(66));
-                var title=Txt(ghost,Path.GetFileName(item.set[0].path),Px(14),Px(4),Px(252),Px(30),heavy,Color.White);
-                var hint=Txt(ghost,"",Px(14),Px(32),Px(252),Px(28),small,Color.White);
-                title.BackColor=hint.BackColor=Color.Transparent;
-                Action frame=()=>{
-                    var p=Control.MousePosition;var bounds=Screen.FromPoint(p).WorkingArea;
-                    ghost.Location=new Point(p.X+ghost.Width+Px(20)>bounds.Right?p.X-ghost.Width-Px(16):p.X+Px(16),p.Y+ghost.Height+Px(20)>bounds.Bottom?p.Y-ghost.Height-Px(16):p.Y+Px(16));
-                    ghost.Opacity=Math.Min(.97,ghost.Opacity+.06);
-                    int row;string key=DropKey(item,p,detach,out row);
-                    if(row!=marked){marked=row;grid.Invalidate();}
-                    detach.BackColor=key=="-"?green:Color.White;detach.ForeColor=key=="-"?Color.White:ink;
-                    ghost.BackColor=key==null?ink:green;
-                    hint.Text=key==null?"拖到分组上方  ·  Esc 取消":key=="-"?"松手移出分组":"松手加入  ·  "+Title(key);
-                };
-                pulse.Tick+=(o,a)=>frame();
-                try{
-                    frame();ghost.Show(this);pulse.Start();
-                    if(grid.DoDragDrop(item,DragDropEffects.Move)!=DragDropEffects.Move)result=null;
-                }finally{
-                    pulse.Stop();ghost.Hide();marked=-1;grid.Invalidate();moving=null;
-                    detach.BackColor=Color.White;detach.ForeColor=ink;
-                }
-            }
-            if(result!=null){string target=result;BeginInvoke(new Action(()=>MoveItems(item.set,target)));}
+            dragged=true;moving=active;active=null;wheelRemainder=edgeTicks=0;
+            ghost=new Ghost{ClientSize=new Size(Px(280),Px(66))};
+            var title=Txt(ghost,Path.GetFileName(moving.set[0].path),Px(14),Px(4),Px(252),Px(30),heavy,Color.White);
+            hint=Txt(ghost,"",Px(14),Px(32),Px(252),Px(28),small,Color.White);
+            title.BackColor=hint.BackColor=Color.Transparent;
+            frame();ghost.Show(this);grid.Capture=true;
+            Application.AddMessageFilter(input);pulse.Start();
         };
     }
 }

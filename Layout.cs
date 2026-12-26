@@ -150,28 +150,85 @@ partial class DesktopApp {
         }catch(Exception ex){TraceLocal.Write("视频缓存不可用 "+ex.GetType().Name);nextCache=now+120000;}
         finally{querying=false;}
     }
+    sealed class MenuSkin:ToolStripProfessionalRenderer{
+        public MenuSkin(){RoundedEdges=false;}
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e){e.Graphics.Clear(Color.White);}
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e){}
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){
+            using(var pen=new Pen(Color.FromArgb(208,219,226)))e.Graphics.DrawRectangle(pen,0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1);
+        }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e){
+            if(!e.Item.Selected)return;
+            using(var b=new SolidBrush(e.Item.ForeColor==Color.Firebrick?Color.MistyRose:Color.FromArgb(224,245,240)))
+                e.Graphics.FillRectangle(b,Px(3),1,e.Item.Width-Px(6),e.Item.Height-2);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e){
+            using(var pen=new Pen(Color.FromArgb(228,234,238)))e.Graphics.DrawLine(pen,Px(10),e.Item.Height/2,e.Item.Width-Px(10),e.Item.Height/2);
+        }
+        protected override void OnRenderItemImage(ToolStripItemImageRenderEventArgs e){
+            if(e.Image!=null)e.Graphics.DrawImageUnscaled(e.Image,Px(11),(e.Item.Height-e.Image.Height)/2);
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){
+            e.TextColor=e.Item.ForeColor==Color.Firebrick?Color.Firebrick:e.Item.Selected?green:ink;
+            TextRenderer.DrawText(e.Graphics,e.Text,normal,new Rectangle(Px(38),0,e.Item.Width-Px(53),e.Item.Height),e.TextColor,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+        }
+    }
+    ContextMenuStrip actions;
+    readonly Dictionary<string,Bitmap> glyphs=new Dictionary<string,Bitmap>();
+    Bitmap Glyph(string code){
+        Bitmap b;if(glyphs.TryGetValue(code,out b))return b;
+        int size=Px(18);b=new Bitmap(size,size);
+        using(var g=Graphics.FromImage(b))
+        using(var f=new Font("Segoe MDL2 Assets",Px(14),GraphicsUnit.Pixel))
+        using(var brush=new SolidBrush(code=="\uE8D7"?Color.Firebrick:green))
+        using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
+            {g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;g.DrawString(code,f,brush,new RectangleF(0,0,size,size),format);}
+        glyphs[code]=b;return b;
+    }
+    ToolStripMenuItem CommandItem(string label,string glyph,Action run){
+        var item=new ToolStripMenuItem(label.Replace("&","&&"),Glyph(glyph)){
+            Font=normal,ForeColor=ink,Padding=new Padding(Px(6),Px(8),Px(30),Px(8)),ImageScaling=ToolStripItemImageScaling.None};
+        item.AutoSize=false;item.Size=new Size(Math.Max(Px(178),Math.Min(Px(360),TextRenderer.MeasureText(label,normal).Width+Px(72))),Px(37));
+        if(run!=null)item.Click+=(s,e)=>{if(!closed)BeginInvoke(new Action(()=>{if(!closed)run();}));};
+        return item;
+    }
+    void PrepareMenu(Line l){
+        if(actions.Visible)actions.Close();
+        while(actions.Items.Count!=0)actions.Items[0].Dispose();
+        var items=actions.Items;
+        if(l.parent){
+            items.Add(CommandItem("编辑分组","\uE70F",()=>EditFolder(l.key)));
+            items.Add(new ToolStripSeparator());
+            var dissolve=CommandItem("解散分组","\uE8D7",()=>Dissolve(l));
+            dissolve.ForeColor=Color.Firebrick;dissolve.ToolTipText="保留所有程序和网络模式";items.Add(dissolve);
+        }else{
+            var targets=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).Where(t=>t.parent&&t.key!=l.key).ToArray();
+            if(targets.Length>0){
+                var move=CommandItem("移到分组","\uE8DE",null);
+                move.DropDown.Renderer=actions.Renderer;move.DropDown.ImageScalingSize=actions.ImageScalingSize;
+                foreach(var dest in targets)move.DropDownItems.Add(CommandItem(Title(dest.key),"\uE8B7",()=>MoveItems(l.set,dest.key)));
+                items.Add(move);
+            }
+            if(l.child)items.Add(CommandItem("移出分组","\uE8A7",()=>MoveItems(l.set,"-")));
+            items.Add(CommandItem("新建分组…","\uE8F4",()=>{Pick(l.set,false);EditFolder(null);}));
+            items.Add(new ToolStripSeparator());
+            items.Add(CommandItem("恢复自动分组","\uE777",()=>{owner.Remove(l.set[0].path);Persist();Refill();}));
+        }
+    }
     bool dragged;
     void InitFolders(){
         Btn(this,"＋ 新建分组",747,19,130,()=>EditFolder(null)).Anchor=AnchorStyles.Top|AnchorStyles.Right;
         var outButton=Btn(this,"移出分组",831,74,120,()=>MoveItems(picked.ToArray(),"-"));
         modeHint.SetToolTip(outButton,"展开分组，将程序拖到这里或表格空白处单独显示");
         WireDrag(outButton);
+        actions=new ContextMenuStrip{Renderer=new MenuSkin(),Font=normal,ImageScalingSize=new Size(Px(18),Px(18)),Padding=new Padding(1,Px(5),1,Px(5))};
+        FormClosed+=(s,e)=>{actions.Dispose();foreach(var b in glyphs.Values)b.Dispose();};
         grid.MouseDown+=(s,e)=>{
             dragged=false;
             var h=grid.HitTest(e.X,e.Y);if(h.RowIndex<0)return;
             var l=(Line)grid.Rows[h.RowIndex].Tag;
             if(e.Button==MouseButtons.Right){
-                var menu=new ContextMenuStrip();
-                if(l.parent){
-                    menu.Items.Add("编辑分组",null,(o,a)=>EditFolder(l.key));
-                    menu.Items.Add("解散分组，保留程序",null,(o,a)=>Dissolve(l));
-                }else{
-                    if(l.child)menu.Items.Add("移出分组",null,(o,a)=>MoveItems(l.set,"-"));
-                    menu.Items.Add("恢复自动分组",null,(o,a)=>{owner.Remove(l.set[0].path);Persist();Refill();});
-                    foreach(var dest in grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).Where(t=>t.parent&&t.key!=l.key))
-                        menu.Items.Add("移到 · "+Title(dest.key),null,(o,a)=>MoveItems(l.set,dest.key));
-                }
-                menu.Closed+=(o,a)=>menu.Dispose();menu.Show(grid,e.Location);return;
+                PrepareMenu(l);actions.Show(grid,e.Location);
             }
         };
     }

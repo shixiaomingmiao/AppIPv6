@@ -198,7 +198,9 @@ partial class DesktopApp:Form{
         Btn(this,"本地日志",903,573,122,()=>{
             try{Directory.CreateDirectory(TraceLocal.dir);Process.Start("explorer.exe",TraceLocal.dir);}catch{MessageBox.Show("无法打开日志目录");}
         }).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
-        summary.Width=855;
+        summary.Width=626;
+        Btn(this,"设置",670,573,100,Preferences).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+        Btn(this,"文件下载",781,573,111,Download,true).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
         ResumeLayout(false);Scale(new SizeF(scale,scale));
         MinimumSize=SizeFromClientSize(new Size(Px(965),Px(420)));grid.RowTemplate.Height=Px(55);grid.ColumnHeadersHeight=Px(43);grid.Columns[8].Width=Px(42);
         grid.Columns[0].DefaultCellStyle.Padding=new Padding(Px(44),0,0,0);
@@ -300,9 +302,10 @@ partial class DesktopApp:Form{
     [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
     [STAThread]static void Main(string[] args){
         SetProcessDPIAware();verify=args.Contains("--verify");Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        if(RequestAdmin(args))return;
         using(var mutex=new Mutex(false,"Local\\AppV6Board"+(verify?"Test":admin?"Admin":"Preview"))){
             try{if(!mutex.WaitOne(0)){MessageBox.Show("助手已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
-            try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动 v-lights");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
+            try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动 v-download");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
         }
     }
 }
