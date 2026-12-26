@@ -64,7 +64,7 @@ partial class DesktopApp {
     int marked=-1;
     string DropKey(Line source,Point screen,Button detach,out int row){
         row=-1;
-        if(detach.ClientRectangle.Contains(detach.PointToClient(screen)))return source.child?"-":null;
+        if(detach.Visible&&detach.ClientRectangle.Contains(detach.PointToClient(screen)))return source.child?"-":null;
         Point p=grid.PointToClient(screen);
         if(!grid.ClientRectangle.Contains(p)||p.Y<grid.ColumnHeadersHeight)return null;
         var hit=grid.HitTest(p.X,p.Y);
@@ -142,7 +142,7 @@ partial class DesktopApp {
             var item=moving;moving=null;
             Application.RemoveMessageFilter(input);pulse.Stop();
             int row;string target=commit?DropKey(item,Control.MousePosition,detach,out row):null;
-            ghost.Hide();ghost.Dispose();ghost=null;marked=-1;
+            detach.Visible=false;ghost.Hide();ghost.Dispose();ghost=null;marked=-1;
             grid.Capture=false;grid.Invalidate();detach.BackColor=Color.White;detach.ForeColor=ink;
             if(target!=null&&!closed)BeginInvoke(new Action(()=>{if(!closed)MoveItems(item.set,target);}));
         };
@@ -160,7 +160,7 @@ partial class DesktopApp {
             var title=Txt(ghost,Path.GetFileName(moving.set[0].path),Px(14),Px(4),Px(252),Px(30),heavy,Color.White);
             hint=Txt(ghost,"",Px(14),Px(32),Px(252),Px(28),small,Color.White);
             title.BackColor=hint.BackColor=Color.Transparent;
-            frame();ghost.Show(this);grid.Capture=true;
+            detach.Visible=moving.child;frame();ghost.Show(this);grid.Capture=true;
             Application.AddMessageFilter(input);pulse.Start();
         };
     }

@@ -52,7 +52,7 @@ partial class DesktopApp{
             Txt(f,"默认连接方式",24,163,176,36,heavy,ink);
             var combo=new ComboBox{Font=normal,DropDownStyle=ComboBoxStyle.DropDownList};
             combo.Items.AddRange(modes);combo.SelectedIndex=Option("DefaultMode",3);
-            combo.SetBounds(219,167,226,38);f.Controls.Add(combo);
+            combo.SetBounds(219,162,226,38);f.Controls.Add(combo);
             Txt(f,"仅用于新添加的程序。已有程序保留各自的设置。",24,208,424,34,small,muted);
             f.CancelButton=Btn(f,"取消",201,266,112,()=>f.Close());
             f.AcceptButton=Btn(f,"保存",325,266,120,()=>{
@@ -74,9 +74,10 @@ partial class DesktopApp{
         }
     }
     void ShowPopup(Form f,string id){
-        f.Scale(new SizeF(scale,scale));
+        f.Scale(new SizeF(scale,scale));StyleDialog(f);
         if(verify)f.Shown+=(s,e)=>f.BeginInvoke(new Action(()=>{
             using(var bmp=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bmp,new Rectangle(Point.Empty,f.Size));bmp.Save(id+"-test.png");}
+            foreach(var frame in f.Controls.OfType<FieldFrame>())frame.VerifyChoice(id);
             f.Close();
         }));
         f.ShowDialog(this);

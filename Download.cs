@@ -98,9 +98,9 @@ partial class DesktopApp{
         using(var f=Popup("文件下载",602,390))
         using(var timer=new System.Windows.Forms.Timer{Interval=350}){
             Txt(f,"下载链接",24,14,420,32,heavy,ink);
-            var url=new TextBox{Font=normal};url.SetBounds(24,50,553,34);f.Controls.Add(url);
-            Txt(f,"保存到",24,91,390,32,heavy,ink);
-            var path=new TextBox{Font=normal,ReadOnly=true,BackColor=Color.White};path.SetBounds(24,130,438,32);f.Controls.Add(path);
+            var url=new TextBox{Font=normal};url.Tag="粘贴 HTTP 或 HTTPS 下载链接";url.SetBounds(24,47,553,34);f.Controls.Add(url);
+            Txt(f,"保存到",24,89,390,32,heavy,ink);
+            var path=new TextBox{Font=normal,ReadOnly=true,BackColor=Color.White};path.Tag="选择文件保存位置";path.SetBounds(24,123,438,32);f.Controls.Add(path);
             var browse=Btn(f,"浏览…",473,123,104,()=>{
                 using(var d=new SaveFileDialog{Filter="所有文件|*.*",OverwritePrompt=false,RestoreDirectory=true}){
                     Uri link;
@@ -117,8 +117,8 @@ partial class DesktopApp{
             Txt(f,"IP 版本",24,180,92,35,heavy,ink);
             var family=new ComboBox{Font=normal,DropDownStyle=ComboBoxStyle.DropDownList};
             family.Items.AddRange(new[]{modes[0],modes[1],modes[2]});family.SelectedIndex=0;
-            family.SetBounds(124,183,174,34);f.Controls.Add(family);
-            Txt(f,"仅对本次下载生效，不使用系统代理。",308,179,270,38,small,muted);
+            family.SetBounds(124,179,174,34);f.Controls.Add(family);
+            Txt(f,"仅对本次下载生效，不使用系统代理。",312,179,265,38,small,muted);
             var bar=new ProgressBar{Minimum=0,Maximum=100};bar.SetBounds(24,241,553,10);f.Controls.Add(bar);
             var info=Txt(f,"支持 HTTP / HTTPS 直链",24,262,553,38,small,muted);
             CancellationTokenSource cancel=null;DownloadJob job=null;

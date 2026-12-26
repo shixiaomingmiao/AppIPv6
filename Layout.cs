@@ -61,7 +61,7 @@ partial class DesktopApp {
         foreach(var item in items){
             string prev=GroupOf(item);
             if(prev==target)continue;
-            if(!folders.ContainsKey(prev)&&entries.Count(x=>GroupOf(x)==prev)>1)
+            if(!folders.ContainsKey(prev)&&entries.Count(x=>GroupOf(x)==prev)>1&&entries.Any(x=>GroupOf(x)==prev&&!items.Contains(x)))
                 folders[prev]=new Folder(GroupTitle(prev),"0");
             owner[item.path]=target;
         }
@@ -70,9 +70,8 @@ partial class DesktopApp {
     }
     Color[] tones={Color.Teal,Color.RoyalBlue,Color.DarkOrange,Color.MediumPurple};
     void PaintFolder(Graphics g,Rectangle bounds,Line l){
-        int y=bounds.Y+(bounds.Height-Px(22))/2;
-        var box=new Rectangle(bounds.X+Px(28),y,Px(22),Px(22));
-        TextRenderer.DrawText(g,open.Contains(l.key)?"▾":"▸",heavy,new Rectangle(bounds.X,y,Px(27),Px(22)),ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+        int y=bounds.Y+(bounds.Height-Px(23))/2;
+        var box=new Rectangle(bounds.X+Px(12),y,Px(23),Px(23));
         Folder f;folders.TryGetValue(l.key,out f);
         if(f!=null&&f.image!=null){g.DrawImage(f.image,box);return;}
         int j=0;if(f!=null)int.TryParse(f.art,out j);
@@ -86,10 +85,10 @@ partial class DesktopApp {
         Folder old=null;if(!create)folders.TryGetValue(key,out old);
         string art=old==null?"0":old.art;
         using(var f=new Form{Text=create?"新建分组":"编辑分组",ClientSize=new Size(405,210),Font=normal,BackColor=paper,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
-            var name=new TextBox{MaxLength=32,Text=create?"新分组":Title(key)};name.SetBounds(20,20,365,32);f.Controls.Add(name);
+            var name=new TextBox{MaxLength=32,Text=create?"新分组":Title(key)};name.SetBounds(20,16,365,32);f.Controls.Add(name);
             var combo=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
             combo.Items.AddRange(new object[]{"应用图标","青色文件夹","蓝色文件夹","橙色文件夹","紫色文件夹","自选图片"});
-            combo.SetBounds(20,67,225,36);f.Controls.Add(combo);
+            combo.SetBounds(20,63,225,36);f.Controls.Add(combo);
             int i;combo.SelectedIndex=int.TryParse(art,out i)&&i>=0&&i<=4?i:5;
             Btn(f,"选择图片…",255,63,130,()=>{
                 using(var d=new OpenFileDialog{Filter="图片|*.png;*.jpg;*.jpeg;*.bmp"}){
@@ -112,7 +111,8 @@ partial class DesktopApp {
                 f.DialogResult=DialogResult.OK;
             },true);
             f.CancelButton=Btn(f,"取消",140,151,115,()=>f.Close());
-            f.Scale(new SizeF(scale,scale));
+            if(verify){ShowPopup(f,"folder");return;}
+            f.Scale(new SizeF(scale,scale));StyleDialog(f);
             if(f.ShowDialog(this)!=DialogResult.OK)return;
             if(create)key="group:"+Guid.NewGuid().ToString("N");
             if(old!=null&&old.image!=null)old.image.Dispose();
@@ -169,7 +169,7 @@ partial class DesktopApp {
             if(e.Image!=null)e.Graphics.DrawImageUnscaled(e.Image,Px(11),(e.Item.Height-e.Image.Height)/2);
         }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){
-            e.TextColor=e.Item.ForeColor==Color.Firebrick?Color.Firebrick:e.Item.Selected?green:ink;
+            e.TextColor=!e.Item.Enabled?Color.Gray:e.Item.ForeColor==Color.Firebrick?Color.Firebrick:e.Item.Selected?green:ink;
             TextRenderer.DrawText(e.Graphics,e.Text,normal,new Rectangle(Px(38),0,e.Item.Width-Px(53),e.Item.Height),e.TextColor,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
         }
     }
@@ -180,7 +180,7 @@ partial class DesktopApp {
         int size=Px(18);b=new Bitmap(size,size);
         using(var g=Graphics.FromImage(b))
         using(var f=new Font("Segoe MDL2 Assets",Px(14),GraphicsUnit.Pixel))
-        using(var brush=new SolidBrush(code=="\uE8D7"?Color.Firebrick:green))
+        using(var brush=new SolidBrush((code=="\uE8A7"||code=="\uE74D")?Color.Firebrick:green))
         using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
             {g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;g.DrawString(code,f,brush,new RectangleF(0,0,size,size),format);}
         glyphs[code]=b;return b;
@@ -192,37 +192,94 @@ partial class DesktopApp {
         if(run!=null)item.Click+=(s,e)=>{if(!closed)BeginInvoke(new Action(()=>{if(!closed)run();}));};
         return item;
     }
+    Entry[] ContextSelection(Line line){
+        if(line.parent){Mark(picked,line.set,true);Selection();}
+        else if(!line.set.All(picked.Contains))Pick(line.set,false);
+        return entries.Where(picked.Contains).ToArray();
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+    void JoinMenu(ToolStripMenuItem move){
+        var sub=move.DropDown;
+        sub.Renderer=actions.Renderer;sub.ImageScalingSize=actions.ImageScalingSize;
+        Action align=()=>{
+            if(sub.IsDisposed||!sub.Visible||!actions.Visible)return;
+            var area=Screen.FromControl(actions).WorkingArea;
+            int x=actions.Right-1;
+            if(x+sub.Width>area.Right)x=actions.Left-sub.Width+1;
+            SetWindowPos(sub.Handle,IntPtr.Zero,Math.Max(area.Left,x),sub.Top,0,0,0x15);
+        };
+        sub.Opened+=(s,e)=>{align();BeginInvoke(align);};
+    }
     void PrepareMenu(Line l){
         if(actions.Visible)actions.Close();
         while(actions.Items.Count!=0)actions.Items[0].Dispose();
         var items=actions.Items;
+        bool wasFull=l.parent&&l.set.Length>0&&l.set.All(picked.Contains);
+        var batch=ContextSelection(l);
         if(l.parent){
+            var select=CommandItem(wasFull?"取消选择":"选择分组",wasFull?"\uE739":"\uE73E",null);
+            select.Enabled=l.set.Length>0;select.Click+=(s,e)=>{if(wasFull){Mark(picked,l.set,false);Selection();}actions.Close();};items.Add(select);
             items.Add(CommandItem("编辑分组","\uE70F",()=>EditFolder(l.key)));
-            items.Add(new ToolStripSeparator());
             var dissolve=CommandItem("解散分组","\uE8D7",()=>Dissolve(l));
-            dissolve.ForeColor=Color.Firebrick;dissolve.ToolTipText="保留所有程序和网络模式";items.Add(dissolve);
-        }else{
-            var targets=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).Where(t=>t.parent&&t.key!=l.key).ToArray();
-            if(targets.Length>0){
-                var move=CommandItem("移到分组","\uE8DE",null);
-                move.DropDown.Renderer=actions.Renderer;move.DropDown.ImageScalingSize=actions.ImageScalingSize;
-                foreach(var dest in targets)move.DropDownItems.Add(CommandItem(Title(dest.key),"\uE8B7",()=>MoveItems(l.set,dest.key)));
-                items.Add(move);
+            dissolve.ToolTipText="保留所有程序和网络模式";items.Add(dissolve);
+            return;
+        }
+        var rows=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).Where(t=>t.parent).ToArray();
+        var targets=rows.Where(t=>batch.Any(x=>!t.set.Contains(x))).ToArray();
+        var move=CommandItem("移到分组","\uE8DE",null);
+        if(targets.Length>0){
+            JoinMenu(move);
+            foreach(var dest in targets)move.DropDownItems.Add(CommandItem(Title(dest.key),"\uE8B7",()=>MoveItems(batch,dest.key)));
+        }else move.Enabled=false;
+        items.Add(move);
+        if(l.child){
+            var grouped=batch.Where(x=>rows.Any(t=>t.set.Contains(x))).ToArray();
+            var leave=CommandItem("移出分组","\uE8A7",()=>MoveItems(grouped,"-"));
+            leave.ForeColor=Color.Firebrick;items.Add(leave);
+        }else items.Add(CommandItem("创建分组","\uE8F4",()=>{Pick(batch,false);EditFolder(null);}));
+        items.Add(new ToolStripSeparator());
+        var remove=CommandItem("移出列表 ("+batch.Length+")","\uE74D",()=>RemoveSet(batch));
+        remove.ForeColor=Color.Firebrick;items.Add(remove);
+    }
+    sealed class MenuGuard:IMessageFilter{
+        readonly ContextMenuStrip menu;
+        bool eatUp;
+        public bool justClosed;
+        public MenuGuard(ContextMenuStrip m){menu=m;}
+        public bool PreFilterMessage(ref Message m){
+            if(m.Msg==0x202||m.Msg==0xA2){
+                bool handled=eatUp;eatUp=false;return handled;
             }
-            if(l.child)items.Add(CommandItem("移出分组","\uE8A7",()=>MoveItems(l.set,"-")));
-            items.Add(CommandItem("新建分组…","\uE8F4",()=>{Pick(l.set,false);EditFolder(null);}));
-            items.Add(new ToolStripSeparator());
-            items.Add(CommandItem("恢复自动分组","\uE777",()=>{owner.Remove(l.set[0].path);Persist();Refill();}));
+            if(m.Msg!=0x201&&m.Msg!=0x203&&m.Msg!=0xA1&&m.Msg!=0xA3)return false;
+            eatUp=false;
+            if(!menu.Visible&&!justClosed)return false;
+            var widget=Control.FromChildHandle(m.HWnd);
+            if(widget is ToolStripDropDown)return false;
+            if(menu.Visible){
+                var point=Control.MousePosition;
+                if(menu.Bounds.Contains(point)||menu.Items.OfType<ToolStripMenuItem>().Any(i=>i.HasDropDownItems&&i.DropDown.Visible&&i.DropDown.Bounds.Contains(point)))return false;
+                menu.Close(ToolStripDropDownCloseReason.AppClicked);
+            }
+            justClosed=false;eatUp=true;return true;
         }
     }
+    MenuGuard guard;
     bool dragged;
     void InitFolders(){
         Btn(this,"＋ 新建分组",747,19,130,()=>EditFolder(null)).Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        var outButton=Btn(this,"移出分组",831,74,120,()=>MoveItems(picked.ToArray(),"-"));
+        var outButton=Btn(this,"松手移出分组",831,74,145,()=>{});outButton.Visible=false;
         modeHint.SetToolTip(outButton,"展开分组，将程序拖到这里或表格空白处单独显示");
         WireDrag(outButton);
         actions=new ContextMenuStrip{Renderer=new MenuSkin(),Font=normal,ImageScalingSize=new Size(Px(18),Px(18)),Padding=new Padding(1,Px(5),1,Px(5))};
-        FormClosed+=(s,e)=>{actions.Dispose();foreach(var b in glyphs.Values)b.Dispose();};
+        guard=new MenuGuard(actions);Application.AddMessageFilter(guard);
+        // WinForms may close the menu before filtering the same mouse press.
+        actions.Closed+=(s,e)=>{
+            if(e.CloseReason!=ToolStripDropDownCloseReason.AppClicked||!IsHandleCreated||closed)return;
+            guard.justClosed=true;
+            BeginInvoke(new Action(()=>guard.justClosed=false));
+        };
+        FormClosed+=(s,e)=>{Application.RemoveMessageFilter(guard);actions.Dispose();foreach(var b in glyphs.Values)b.Dispose();};
         grid.MouseDown+=(s,e)=>{
             dragged=false;
             var h=grid.HitTest(e.X,e.Y);if(h.RowIndex<0)return;

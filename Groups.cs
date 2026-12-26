@@ -52,28 +52,48 @@ partial class DesktopApp{
     HashSet<string> open=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     HashSet<Entry> picked=new HashSet<Entry>();
     CheckBox selectAll=new CheckBox{AutoCheck=false,Text="全选"};
-    ToolTip modeHint=new ToolTip();Button[] bulk=new Button[5];Label count;
+    ToolTip modeHint=new ToolTip();Button[] bulk=new Button[4];Label count;
     void SetupBar(){
         selectAll.SetBounds(37,76,78,34);selectAll.Click+=(s,e)=>SelectSet(entries.ToArray());Controls.Add(selectAll);
         count=Txt(this,"",116,76,128,34,small,muted);
         for(int j=0;j<4;j++){int mode=j;bulk[j]=Btn(this,modes[j],245+110*j,74,102,()=>ApplySet(picked.ToArray(),mode));}
-        bulk[4]=Btn(this,"移出列表",701,74,112,()=>RemoveSet(picked.ToArray()));bulk[4].ForeColor=Color.Firebrick;
         grid.Columns.Add(new DataGridViewCheckBoxColumn{ThreeState=true,HeaderText="",Width=42,DisplayIndex=0,SortMode=DataGridViewColumnSortMode.NotSortable});
         grid.Columns[8].DisplayIndex=0;
         modeHint.SetToolTip(bulk[3],"双栈目标优先尝试 IPv6，验证失败保留 IPv4。点击节点数查看详情。");
         InitFolders();
+        int hot=-1;
+        grid.CellMouseEnter+=(s,e)=>{if(e.RowIndex>=0&&e.ColumnIndex==7){hot=e.RowIndex;grid.InvalidateCell(7,hot);}};
+        grid.CellMouseLeave+=(s,e)=>{if(e.ColumnIndex==7){hot=-1;if(e.RowIndex>=0&&e.RowIndex<grid.Rows.Count)grid.InvalidateCell(7,e.RowIndex);}};
+        grid.RowsRemoved+=(s,e)=>hot=-1;
+        grid.CellPainting+=(s,e)=>{
+            if(e.ColumnIndex!=7||e.RowIndex<0)return;
+            bool hover=hot==e.RowIndex;
+            e.Paint(e.ClipBounds,DataGridViewPaintParts.Background|DataGridViewPaintParts.Border);
+            var rect=e.CellBounds;
+            if(hover)using(var fill=new SolidBrush(Color.FromArgb(255,231,230)))e.Graphics.FillRectangle(fill,rect);
+            int side=Px(28);
+            var button=new Rectangle(rect.X+(rect.Width-side)/2,rect.Y+(rect.Height-side)/2,side,side);
+            using(var fill=new SolidBrush(hover?Color.FromArgb(189,48,51):Color.FromArgb(239,243,246)))e.Graphics.FillRectangle(fill,button);
+            int x=button.X+side/2,y=button.Y+side/2,d=Px(4);
+            using(var pen=new Pen(hover?Color.White:muted,Math.Max(1.5f,scale*1.5f))){
+                e.Graphics.DrawLine(pen,x-d,y-d,x+d,y+d);e.Graphics.DrawLine(pen,x+d,y-d,x-d,y+d);
+            }
+            e.Handled=true;
+        };
         grid.CellMouseClick+=(s,e)=>{
             if(e.RowIndex<0||e.ColumnIndex<0||e.Button!=MouseButtons.Left)return;
-            if(dragged)return;var line=(Line)grid.Rows[e.RowIndex].Tag;if(line.set.Length==0){if(e.ColumnIndex==7)Dissolve(line);else EditFolder(line.key);return;}
+            if(dragged)return;var line=(Line)grid.Rows[e.RowIndex].Tag;if(line.set.Length==0){if(e.ColumnIndex==7){if(ConfirmRemoval("移出空分组「"+Title(line.key)+"」？"))Dissolve(line);}else EditFolder(line.key);return;}
             if(e.ColumnIndex==6){ShowNodes(line.set);return;}if(e.ColumnIndex==7){RemoveSet(line.set);return;}
-            if(e.ColumnIndex==0&&line.parent&&e.X<=Px(53)){
-                if(!open.Add(line.key))open.Remove(line.key);Refill();return;
-            }
-            Pick(line.set,e.ColumnIndex==8||(ModifierKeys&Keys.Control)!=0);
+            if(line.parent&&e.ColumnIndex!=8){ToggleGroup(line);return;}
+            SelectSet(line.set);
         };
         grid.KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.Space&&grid.CurrentRow!=null){SelectSet(((Line)grid.CurrentRow.Tag).set);e.Handled=true;e.SuppressKeyPress=true;}
         };
+    }
+    void ToggleGroup(Line line){
+        if(!open.Add(line.key))open.Remove(line.key);
+        Refill();
     }
     void Pick(Entry[] set,bool toggle){
         if(toggle){SelectSet(set);return;}
@@ -87,9 +107,9 @@ partial class DesktopApp{
         foreach(var b in bulk)b.Enabled=picked.Count>0;
         foreach(DataGridViewRow r in grid.Rows){
             var a=((Line)r.Tag).set;
-            bool full=a.Length>0&&a.All(picked.Contains);
-            r.DefaultCellStyle.BackColor=r.DefaultCellStyle.SelectionBackColor=full?Color.FromArgb(220,243,237):((Line)r.Tag).child?paper:Color.White;
-            r.Cells[8].Value=full?CheckState.Checked:a.Any(picked.Contains)?CheckState.Indeterminate:CheckState.Unchecked;
+            bool any=a.Any(picked.Contains),full=any&&a.All(picked.Contains);
+            r.DefaultCellStyle.BackColor=r.DefaultCellStyle.SelectionBackColor=any?Color.FromArgb(220,243,237):((Line)r.Tag).child?paper:Color.White;
+            r.Cells[8].Value=full?CheckState.Checked:any?CheckState.Indeterminate:CheckState.Unchecked;
         }
     }
     void ApplySet(Entry[] a,int m){
@@ -106,9 +126,17 @@ partial class DesktopApp{
             MessageBox.Show(ex.Message+(errors.Count==0?"\n已恢复原设置。":"\n请检查 "+String.Join("、",errors)));
         }if(meter!=null&&!entries.Any(x=>x.mode==3))try{meter.Dns(false);}catch{status.Text="DNS 监测将在退出时结束";}DrawModes();
     }
+    Func<string,bool> testConfirmation;
+    bool ConfirmRemoval(string message){
+        if(verify)return testConfirmation==null||testConfirmation(message);
+        return MessageBox.Show(this,message,"移出列表",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.OK;
+    }
     void RemoveSet(Entry[] a){
-        if(!verify&&a.Length>1&&MessageBox.Show("从列表移除 "+a.Length+" 个程序并解除限制？","移出列表",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+        if(a.Length==0)return;
+        string target=a.Length==1?"「"+a[0].title+"」 ("+Path.GetFileName(a[0].path)+")":a.Length+" 个程序";
+        if(!ConfirmRemoval("确定从列表移出"+target+"并解除网络限制？"))return;
         ApplySet(a,0);if(a.Any(x=>x.mode!=0))return;
+        foreach(var k in a.Select(GroupOf).Distinct().ToArray())if(folders.ContainsKey(k)&&!entries.Any(x=>GroupOf(x)==k&&!a.Contains(x))){var folder=folders[k];if(folder.image!=null)folder.image.Dispose();folders.Remove(k);open.Remove(k);}
         foreach(var x in a){picked.Remove(x);entries.Remove(x);owner.Remove(x.path);desired.Remove(x.path);}Save();Refill();
     }
     void Render(Entry[] a,string key,bool child){
@@ -117,8 +145,8 @@ partial class DesktopApp{
         var r=grid.Rows[grid.Rows.Add(title,"","—","—","—","—","—","×",CheckState.Unchecked)];
         r.Tag=new Line{set=a,key=key,child=child,parent=parent};r.Cells[6].ToolTipText="查看智能切换的下载节点";r.Cells[0].ToolTipText=String.Join("\n",a.Select(x=>x.path));
         if(child){r.DefaultCellStyle.BackColor=paper;r.Height=Px(49);r.Cells[0].Style.Font=small;r.Cells[0].Style.Padding=new Padding(Px(53),0,0,0);}
-        if(parent){r.Cells[0].Style.Padding=new Padding(Px(56),0,0,0);r.Cells[0].Style.Font=heavy;}
-        r.Cells[1].ToolTipText="点击选中，再使用上方按钮";r.Cells[7].ToolTipText="移出列表";r.Cells[7].Style.ForeColor=muted;r.Cells[1].Style.Font=heavy;
+        if(parent){r.Cells[0].ToolTipText="左键展开或收起，右键选择整组";r.Cells[0].Style.Padding=new Padding(Px(44),0,0,0);r.Cells[0].Style.Font=heavy;}
+        r.Cells[1].ToolTipText="点击选中，再使用上方按钮";r.Cells[7].ToolTipText="移出列表";r.Cells[7].Style.ForeColor=muted;r.Cells[1].Style.Font=heavy;r.Cells[1].Style.ForeColor=Color.Black;r.Cells[1].Style.SelectionForeColor=Color.Black;
         foreach(int col in new[]{3,5})r.Cells[col].Style.ForeColor=green;
     }
     void Refill(){
@@ -141,7 +169,7 @@ partial class DesktopApp{
                 cell.Style.WrapMode=DataGridViewTriState.True;cell.Style.Font=heavy;cell.Value=state;
             }
             cell.ToolTipText=smart?"近 15 秒实际收发占比（不代表硬性限制）"+(u+v>0?" IPv6 "+(100.0*v/(u+v)).ToString("F1")+"%":"")+"\n"+String.Join("\n",a.Select(x=>Path.GetFileName(x.path)+" "+x.rules)):"点击选中，再使用上方按钮";
-            r.Cells[1].Style.ForeColor=a.Any(x=>x.mode!=0)?green:ink;}
+            }
     }
     void Stats(double sec,bool ok){
         long total4=0,total6=0;var cache=new Dictionary<Entry,long[]>();var peers=new Dictionary<Entry,IPAddress[]>();
@@ -185,11 +213,37 @@ partial class DesktopApp{
     }
     void Choose(){
         if(changing)return;changing=true;
-        try{using(var f=new Form{Text="添加应用",BackColor=paper,Font=normal,ClientSize=new Size(768,575),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
-            var query=new TextBox{Font=normal};query.SetBounds(22,22,480,32);f.Controls.Add(query);
+        try{using(var pictures=new ImageList())using(var loader=new System.Windows.Forms.Timer{Interval=20})using(var f=new Form{Text="添加应用",BackColor=paper,Font=normal,ClientSize=new Size(768,575),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
+            var query=new TextBox{Font=normal};query.Tag="搜索应用名称或程序路径";query.SetBounds(22,15,480,32);f.Controls.Add(query);
             var info=Txt(f,"正在扫描…",514,17,235,34,small,muted);
             var allButton=new CheckBox{Text="全选",AutoCheck=false};allButton.SetBounds(24,57,250,32);f.Controls.Add(allButton);
-            var tree=new TreeView{CheckBoxes=true,ShowLines=false,ShowPlusMinus=true,ShowRootLines=true,FullRowSelect=true,HideSelection=false,BorderStyle=BorderStyle.None,ItemHeight=31,ShowNodeToolTips=true};
+            var tree=new TreeView{Font=normal,CheckBoxes=true,ShowLines=false,ShowPlusMinus=true,ShowRootLines=true,FullRowSelect=true,HideSelection=false,BorderStyle=BorderStyle.None,ItemHeight=31,ShowNodeToolTips=true};
+            var size=Px(20);
+            pictures.ColorDepth=ColorDepth.Depth32Bit;pictures.ImageSize=new Size(size,size);
+            pictures.Images.Add(SystemIcons.Application);
+            tree.ImageList=pictures;tree.ImageIndex=tree.SelectedImageIndex=0;
+            var indices=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            var pending=new Queue<TreeNode>();
+            Action<TreeNode,string> decorate=(node,path)=>{
+                int index;
+                if(indices.TryGetValue(path,out index))node.ImageIndex=node.SelectedImageIndex=index;
+                else pending.Enqueue(node);
+            };
+            Action loadBatch=()=>{
+                for(int i=0;i<10&&pending.Count>0;i++){
+                    var node=pending.Dequeue();var path=((string[])node.Tag)[0];int index;
+                    if(!indices.TryGetValue(path,out index)){
+                        index=0;
+                        try{using(var icon=Icon.ExtractAssociatedIcon(path)){
+                            if(icon!=null){pictures.Images.Add(icon);index=pictures.Images.Count-1;}
+                        }}catch{}
+                        indices[path]=index;
+                    }
+                    node.ImageIndex=node.SelectedImageIndex=index;
+                }
+                if(pending.Count==0)loader.Stop();
+            };
+            loader.Tick+=(s,e)=>loadBatch();
             tree.SetBounds(22,95,724,409);f.Controls.Add(tree);
             var all=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);var chosen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool updating=false;var visible=new string[0];var expanded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -206,21 +260,25 @@ partial class DesktopApp{
                 info.Text=tree.Nodes.Count+" 个结果   ·   已选 "+chosen.Count+" 个程序";updating=false;
             };
             Action draw=()=>{
-                updating=true;tree.BeginUpdate();tree.Nodes.Clear();
+                updating=true;tree.BeginUpdate();pending.Clear();tree.Nodes.Clear();
                 var matches=Match(all,query.Text);visible=matches.SelectMany(x=>x).ToArray();
                 foreach(var a in matches){
                     string key=Key(a[0]);string title=a.Length==1?all[a[0]]+"     ·     "+a[0]:GroupTitle(key);
-                    var node=tree.Nodes.Add(title);node.Tag=a;node.ToolTipText=String.Join("\n",a);
+                    var node=tree.Nodes.Add(title);node.Tag=a;decorate(node,a[0]);node.ToolTipText=String.Join("\n",a);
                     if(a.Length>1){
-                        foreach(var p in a){var sub=node.Nodes.Add(Path.GetFileName(p)+"     ·     "+Path.GetDirectoryName(p));sub.Tag=new[]{p};sub.ToolTipText=p;sub.ForeColor=muted;}
+                        foreach(var p in a){var sub=node.Nodes.Add(Path.GetFileName(p)+"     ·     "+Path.GetDirectoryName(p));sub.Tag=new[]{p};decorate(sub,p);sub.ToolTipText=p;sub.ForeColor=muted;}
                         if(expanded.Contains(key))node.Expand();
                     }
                 }
-                sync();tree.EndUpdate();
+                sync();tree.EndUpdate();loader.Start();
             };
             tree.AfterExpand+=(s,e)=>expanded.Add(Key(((string[])e.Node.Tag)[0]));
             tree.AfterCollapse+=(s,e)=>expanded.Remove(Key(((string[])e.Node.Tag)[0]));
-            tree.NodeMouseClick+=(s,e)=>{if(e.Node.Nodes.Count>0&&tree.HitTest(e.Location).Location==TreeViewHitTestLocations.Label)e.Node.Toggle();};
+            Action<TreeNode,TreeViewHitTestLocations> toggleRow=(node,where)=>{
+                if((where&(TreeViewHitTestLocations.Label|TreeViewHitTestLocations.RightOfLabel|TreeViewHitTestLocations.Image))!=0)
+                    node.Checked=!node.Checked;
+            };
+            tree.NodeMouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left&&e.Clicks==1)toggleRow(e.Node,tree.HitTest(e.Location).Location);};
             tree.AfterCheck+=(s,e)=>{if(updating)return;Mark(chosen,(string[])e.Node.Tag,e.Node.Checked);sync();};
             Action toggleVisible=()=>{Mark(chosen,visible,!visible.All(chosen.Contains));sync();};allButton.Click+=(s,e)=>toggleVisible();
             query.TextChanged+=(s,e)=>draw();
@@ -239,7 +297,7 @@ partial class DesktopApp{
                     if(verify){
                         query.Text="米哈游启动器";
                         var group=tree.Nodes.Cast<TreeNode>().Single(x=>x.Nodes.Count>=5&&GroupTitle(Key(((string[])x.Tag)[0]))=="米哈游启动器");if(group.Nodes.Count<5)throw new Exception("picker group failed");
-                        group.Checked=true;if(chosen.Count!=group.Nodes.Count)throw new Exception("picker check failed");
+                        while(pending.Count>0)loadBatch();if(group.ImageIndex<=0||group.Nodes[0].ImageIndex<=0)throw new Exception("picker icons");toggleRow(group,TreeViewHitTestLocations.Image);if(chosen.Count!=group.Nodes.Count)throw new Exception("picker check failed");
                         query.Text="HYPHelper.exe";int before=chosen.Count;toggleVisible();
                         if(chosen.Count!=before-1)throw new Exception("filtered deselect failed");
                         toggleVisible();if(chosen.Count!=before)throw new Exception("filtered select failed");
@@ -249,11 +307,11 @@ partial class DesktopApp{
                     }
                 }catch(Exception err){if(verify){File.WriteAllText("picker-errors.txt",err.ToString());Environment.Exit(8);}if(!f.IsDisposed)info.Text="可手动选择程序";}
             };
-            f.Scale(new SizeF(scale,scale));tree.ItemHeight=Px(31);f.ShowDialog(this);
+            f.Scale(new SizeF(scale,scale));StyleDialog(f);tree.ItemHeight=Px(31);f.ShowDialog(this);
         }}finally{changing=false;}
     }
     async Task CheckUI(){
-        Preferences();Download();Preference.Test();var testEntry=new Entry("demo","demo");
+        Preferences();Download();EditFolder(null);Preference.Test();var testEntry=new Entry("demo","demo");
         testEntry.Sample(0,10,0);testEntry.Sample(1000,0,20);testEntry.Sample(15000,0,0);
         if(testEntry.four!=0||testEntry.six!=20||Entry.State(10,20)!="IPv6 优先"||Entry.State(20,10)!="IPv4 优先")throw new Exception("window");
         var all=await Task.Run(()=>Inventory());
@@ -273,8 +331,13 @@ partial class DesktopApp{
         owner.Clear();folders.Clear();desired.Clear();open.Clear();Refill();
         Pick(entries.ToArray(),false);Pick(line.set,false);if(picked.Count!=line.set.Length)throw new Exception("single click");
         Pick(new[]{entries.First()},true);if(picked.Count!=line.set.Length+1)throw new Exception("multi click");
-        Pick(line.set,false);int n=grid.Rows.Count;open.Add(line.key);Refill();
-        if(grid.Rows.Count!=n+line.set.Length||picked.Count!=line.set.Length)throw new Exception("group");
+        picked.Clear();int n=grid.Rows.Count;ToggleGroup(line);
+        if(grid.Rows.Count!=n+line.set.Length||picked.Count!=0)throw new Exception("group");
+        SelectSet(new[]{entries.First()});ToggleGroup(line);
+        if(picked.Count!=1||!picked.Contains(entries.First())||open.Contains(line.key))throw new Exception("toggle off");
+        ToggleGroup(line);SelectSet(new[]{entries.First()});
+        PrepareMenu(line);if(!picked.SetEquals(line.set)||actions.Items[0].Text!="选择分组")throw new Exception("group selection");
+        ToggleGroup(line);ToggleGroup(line);if(!picked.SetEquals(line.set))throw new Exception("preserve group");
         SelectSet(entries.ToArray());if(picked.Count!=entries.Count)throw new Exception("select all");
         SelectSet(entries.ToArray());SelectSet(line.set);
         line.set[0].c.v4=300;line.set[1].c.v4=200;
@@ -288,17 +351,55 @@ partial class DesktopApp{
         int hit;var box=grid.GetCellDisplayRectangle(0,row.Index,false);
         var src=new Line{key="source",child=true};
         if(DropKey(src,grid.PointToScreen(new Point(box.X+8,box.Y+8)),detachTest,out hit)!=line.key||hit!=row.Index)throw new Exception("group target");
+        detachTest.Visible=true;
         if(DropKey(src,detachTest.PointToScreen(new Point(5,5)),detachTest,out hit)!="-")throw new Exception("detach target");
+        detachTest.Visible=false;
         if(DropKey(line,grid.PointToScreen(new Point(box.X+8,box.Y+8)),detachTest,out hit)!=null)throw new Exception("cancel");
         if((string)row.Cells[1].Value!="智能切换")throw new Exception("mode label");
+        if(row.Cells[1].InheritedStyle.ForeColor!=Color.Black||row.Cells[1].InheritedStyle.SelectionForeColor!=Color.Black)throw new Exception("mode color");
+        int confirmations=0;testConfirmation=msg=>{confirmations++;return false;};
+        RemoveSet(new[]{line.set[0]});RemoveSet(line.set);testConfirmation=null;
+        if(confirmations!=2||!line.set.All(entries.Contains)||line.set.Any(x=>x.mode!=3))throw new Exception("cancel removal");
         var child=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).First(t=>t.child);
+        Pick(line.set,false);
+        if(ContextSelection(child).Length!=line.set.Length)throw new Exception("batch context");
+        picked.Clear();if(ContextSelection(child).Length!=1)throw new Exception("single context");
+        if(row.DefaultCellStyle.BackColor!=Color.FromArgb(220,243,237)||(CheckState)row.Cells[8].Value!=CheckState.Indeterminate)throw new Exception("partial highlight");
+        SelectSet(child.set);
+        if(row.DefaultCellStyle.BackColor!=Color.White||(CheckState)row.Cells[8].Value!=CheckState.Unchecked)throw new Exception("clear highlight");
+        Pick(line.set,false);
+        folders["menu-demo"]=new Folder("演示组","1");Refill();
+        var solo=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).First(t=>!t.parent&&!t.child);
+        PrepareMenu(solo);if(actions.Items.Count!=4||actions.Items[3].Text!="移出列表 (1)"||actions.Items[1].Text!="创建分组")throw new Exception("solo menu");
+        Pick(line.set,false);
         for(int pass=0;pass<12;pass++){
-            PrepareMenu(pass%2==0?child:line);actions.Show(grid,new Point(Px(88),Px(60)));
+            if(pass==1)picked.Remove(line.set[0]);
+            if(pass==3)picked.Add(entries.First());
+            PrepareMenu(pass%2==0?child:line);
+            if(pass%2==0?(actions.Items.Count!=4||actions.Items[1].Text!="移出分组"||actions.Items[3].Text!="移出列表 ("+picked.Count+")"||actions.Items[3].ForeColor!=Color.Firebrick):(actions.Items.Count!=3||actions.Items[2].Text!="解散分组"))throw new Exception("context menu");
+            actions.Show(grid,new Point(Px(88),Px(60)));
+            if(pass==0){
+                var move=actions.Items.OfType<ToolStripMenuItem>().FirstOrDefault(m=>m.HasDropDownItems);
+                if(move==null)throw new Exception("missing submenu");else{move.ShowDropDown();await Task.Delay(80);if(Math.Min(Math.Abs(move.DropDown.Left-actions.Right),Math.Abs(actions.Left-move.DropDown.Right))>2)throw new Exception("submenu gap "+actions.Bounds+" "+move.DropDown.Bounds);move.HideDropDown();}
+            }
             if(pass==0)using(var image=new Bitmap(actions.Width,actions.Height)){actions.DrawToBitmap(image,actions.ClientRectangle);image.Save("menu-test.png");}
+            if(pass==2){
+                actions.Close(ToolStripDropDownCloseReason.AppClicked);
+                var down=Message.Create(grid.Handle,0x201,IntPtr.Zero,IntPtr.Zero);
+                var up=Message.Create(grid.Handle,0x202,IntPtr.Zero,IntPtr.Zero);
+                if(!guard.PreFilterMessage(ref down)||!guard.PreFilterMessage(ref up)||guard.PreFilterMessage(ref down))throw new Exception("outside click");
+            }
+            if(pass==3){
+                if(actions.Items[0].Text!="取消选择")throw new Exception("cancel label");
+                actions.Items[0].PerformClick();
+                if(actions.Visible||picked.Count!=1||!picked.Contains(entries.First())||!open.Contains(line.key))throw new Exception("group deselect");
+                Pick(line.set,false);
+            }
+            if(pass==1){if(actions.Items[0].Text!="选择分组")throw new Exception("partial group");actions.Items[0].PerformClick();if(actions.Visible||!picked.SetEquals(line.set))throw new Exception("dismiss menu");}
             actions.Close(ToolStripDropDownCloseReason.AppClicked);
             if(actions.IsDisposed)throw new Exception("disposed menu");
         }
-        int oldHeight=grid.Height;grid.Height=Px(170);
+        folders.Remove("menu-demo");Refill();int oldHeight=grid.Height;grid.Height=Px(170);
         if(SystemInformation.MouseWheelScrollLines!=0){
             ScrollDrag(-120);if(grid.FirstDisplayedScrollingRowIndex<=0)throw new Exception("wheel down");
             ScrollDrag(120);
@@ -306,7 +407,10 @@ partial class DesktopApp{
         grid.FirstDisplayedScrollingRowIndex=0;grid.Height=oldHeight;
         Lamp(lamp4,true);Lamp(lamp6,false);
         using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,new Rectangle(Point.Empty,Size));bmp.Save("groups.png");}foreach(var z in line.set){z.mode=0;z.six=0;}
-        RemoveSet(picked.ToArray());if(picked.Count!=0||grid.Rows.Count!=n-1)throw new Exception("remove");
+        SelectSet(solo.set);PrepareMenu(solo);
+        if(actions.Items[3].Text!="移出列表 ("+(line.set.Length+1)+")")throw new Exception("mixed selection");
+        PrepareMenu(child);actions.Items[3].PerformClick();await Task.Delay(100);
+        if(picked.Count!=0||grid.Rows.Count!=n-2||entries.Contains(solo.set[0])||line.set.Any(entries.Contains))throw new Exception("remove");
         Choose();
         if(admin){
             var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath("AppIPv6-Test.exe"),"GateTest")};
@@ -323,6 +427,6 @@ partial class DesktopApp{
             foreach(int m in new[]{3,1,2}){dummy.Set(m);SwitchNetwork("changed"+m);if(dummy.mode!=m)throw new Exception("mode lost");}
             dummy.Set(0);entries.Remove(dummy);
         }
-        File.WriteAllText("group-test.txt", "settings UI, download UI, menu reopen, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        File.WriteAllText("group-test.txt", "fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }
