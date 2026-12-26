@@ -11,7 +11,7 @@ partial class DesktopApp{
     static string LoginName{get{return Path.GetFileNameWithoutExtension(Application.ExecutablePath);}}
     static string LoginCommand{get{return "\""+Application.ExecutablePath+"\" --login";}}
     static int Option(string key,int max){
-        object value=Registry.GetValue(Settings,key,0);
+        object value=ReadSetting(key);
         return value is int&&(int)value>=0&&(int)value<=max?(int)value:0;
     }
     static bool RequestAdmin(string[] args){

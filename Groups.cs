@@ -413,7 +413,7 @@ partial class DesktopApp{
         if(picked.Count!=0||grid.Rows.Count!=n-2||entries.Contains(solo.set[0])||line.set.Any(entries.Contains))throw new Exception("remove");
         Choose();
         if(admin){
-            var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath("AppIPv6-Test.exe"),"GateTest")};
+            var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath(Path.GetFileNameWithoutExtension(Application.ExecutablePath)+"-Test.exe"),"GateTest")};
             foreach(int mode in new[]{1,2,3,0}){ApplySet(probe,mode);if(probe.Any(x=>x.mode!=mode)||pre.Any(x=>x.mode!=0))throw new Exception("batch failed");}
         }
         if(admin){
@@ -423,10 +423,12 @@ partial class DesktopApp{
             dummy.Update(6000);if(dummy.rule!=null)throw new Exception("expired");
             dummy.Fresh();var pref=dummy.c.pref;pref.Observe("cdn.bilivideo.com","1.1.1.1;2606:4700:4700::1111",1);
             pref.Record(IPAddress.Parse("1.1.1.1"),443,200,10,true);pref.Record(IPAddress.Parse("2606:4700:4700::1111"),443,300,10,true);
-            dummy.Update(20);if(dummy.rule==null||dummy.rule.Count!=2)throw new Exception("video rules");dummy.Fresh();
+            dummy.Update(20);if(dummy.rule==null||dummy.rule.Count!=1)throw new Exception("UDP only");
+            pref.Record(IPAddress.Parse("2606:4700:4700::1111"),443,1,21);
+            dummy.Update(22);if(dummy.rule==null||dummy.rule.Count!=2)throw new Exception("dual protocol");dummy.Fresh();
             foreach(int m in new[]{3,1,2}){dummy.Set(m);SwitchNetwork("changed"+m);if(dummy.mode!=m)throw new Exception("mode lost");}
             dummy.Set(0);entries.Remove(dummy);
         }
-        File.WriteAllText("group-test.txt", "fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        File.WriteAllText("group-test.txt", "busy retry, backoff, shared IPv6, TCP/UDP, fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }

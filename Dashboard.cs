@@ -27,7 +27,7 @@ static class TraceLocal {
                 foreach(var old in Directory.GetFiles(dir,"network-????????.log"))
                     if(Regex.IsMatch(Path.GetFileName(old),@"^network-\d{8}\.log$")&&File.GetLastWriteTime(old).Date<now.Date.AddDays(-6))File.Delete(old);
             }else if(new FileInfo(file).Length>=8388608)return;
-            File.AppendAllText(file,now.ToString("HH:mm:ss.fff")+" "+msg+Environment.NewLine,System.Text.Encoding.UTF8);
+            File.AppendAllText(file,now.ToString("HH:mm:ss.fff")+" [smart-v2] "+msg+Environment.NewLine,System.Text.Encoding.UTF8);
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
 }
@@ -41,12 +41,30 @@ class Entry {
         if(v6==0)return "仅 IPv4";
         return v6==v4?"双栈均衡":v6>v4?"IPv6 优先":"IPv4 优先";
     }
-    public void Log(string msg){TraceLocal.Write(Path.GetFileName(path)+" "+msg);}
-    void ClearWindow(){window.Clear();four=six=nextLog=0;lock(c){a=c.v4;b=c.v6;}}
+    static int sequence;
+    readonly int number=++sequence;
+    public void Log(string msg){
+        string name=Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        string category=new[]{"msedge","chrome","firefox","brave","steam","steamwebhelper","steamservice"}.Contains(name)?name:"app";
+        TraceLocal.Write(category+"#"+number+" "+msg);
+    }
+    long addedTcp,addedUdp;
+    bool activeLast;
+    long after4,after6;
+    void Report(){
+        string text;lock(c)text=c.pref==null?"":c.pref.Drain();
+        if(text.Length!=0||addedTcp+addedUdp+after4+after6>0)
+            Log("区间统计 新TCP="+addedTcp+" 新UDP="+addedUdp+" 规则期间IPv4_B="+after4+" 规则期间IPv6_B="+after6+" "+text);
+        addedTcp=addedUdp=after4=after6=0;
+    }
+    void ClearWindow(){Report();activeLast=false;window.Clear();four=six=nextLog=0;lock(c){a=c.v4;b=c.v6;}}
     public void Sample(long now,long u,long v){
+        if(activeLast){after4+=u;after6+=v;}activeLast=rule!=null&&mode==3;
         window.Enqueue(new[]{now,u,v});four+=u;six+=v;
         while(window.Count>0&&now-window.Peek()[0]>=15000){var z=window.Dequeue();four-=z[1];six-=z[2];}
-        if(now>=nextLog&&four+six>0){
+        if(now>=nextLog){
+            if(mode==3)Report();
+            if(four+six==0){nextLog=now+1000;return;}
             nextLog=now+15000;string detail="";
             lock(c)if(c.pref!=null)detail=rules+" "+c.pref.Summary(now);
             Log("近15秒 "+State(four,six)+" IPv4_B="+four+" IPv6_B="+six+" IPv6="+(100.0*six/(four+six)).ToString("F1")+"% "+detail);
@@ -58,11 +76,11 @@ class Entry {
     public long a,b;
     public int mode;
     public Gate rule;
-    readonly Preference.History history=new Preference.History(); IPEndPoint[] lastIps=new IPEndPoint[0];
+    IPEndPoint[] lastIps=new IPEndPoint[0];
     public void Fresh(){
         if(mode!=3)return;
         if(rule!=null){rule.Dispose();rule=null;}
-        ClearWindow();lastUdp=new IPEndPoint[0];lock(c)c.pref=new Preference(path,history);
+        ClearWindow();lastUdp=new IPEndPoint[0];lock(c)c.pref=new Preference(path);
         lastIps=new IPEndPoint[0];
     }
     public void Update(long now){
@@ -70,20 +88,37 @@ class Entry {
         IPEndPoint[] ips,udp;lock(c){ips=c.pref.Candidates(now);udp=c.pref.Udp;}
         if(udp.SequenceEqual(lastUdp)&&ips.SequenceEqual(lastIps)&&(rule==null||rule.Renew()))return;
         if(rule!=null){rule.Dispose();rule=null;}
-        lastIps=new IPEndPoint[0];
-        if(ips.Length!=0){rule=new Gate(new[]{path},ips.Select(x=>x.Address).ToArray(),false,true,ips,udp);rule.Renew();}
-        lastIps=ips;lastUdp=udp;lock(c)Log(rules+" "+c.pref.Summary(now));
+        var targets=ips.Union(udp).ToArray();
+        if(targets.Length!=0){
+            rule=new Gate(new[]{path},targets.Select(x=>x.Address).ToArray(),false,true,targets,udp,ips);rule.Renew();
+        }
+        addedTcp+=ips.Except(lastIps).Count();addedUdp+=udp.Except(lastUdp).Count();
+        lastIps=ips;lastUdp=udp;string summary;
+        lock(c)summary=c.pref.Summary(now);
+        Log(rules+" "+summary);
     }
     public Entry(string p,string name){path=p;title=name;}
     public void Set(int m){
         if(mode==m)return;
         Gate next=m==0||m==3?null:new Gate(new[]{path},new IPAddress[]{null},m==1);
         try{if(rule!=null)rule.Dispose();}catch{if(next!=null)next.Dispose();throw;}
-        ClearWindow();lastUdp=new IPEndPoint[0];Log("模式="+new[]{"不限制","仅IPv4","仅IPv6","智能切换"}[m]);mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path,history):null;
+        ClearWindow();lastUdp=new IPEndPoint[0];Log("模式="+new[]{"不限制","仅IPv4","仅IPv6","智能切换"}[m]);mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path):null;
     }
 }
 partial class DesktopApp:Form{
+#if LOCAL_IDENTITY
+    const string Settings=@"HKEY_CURRENT_USER\Software\GameIPv6";
+#else
     const string Settings=@"HKEY_CURRENT_USER\Software\AppIPv6";
+#endif
+    static object ReadSetting(string name){
+        object current=Registry.GetValue(Settings,name,null);
+#if !LOCAL_IDENTITY
+        if(current==null&&Registry.GetValue(Settings,"Selected",null)==null)
+            return Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6",name,null);
+#endif
+        return current;
+    }
     static string[] modes={"不限制","仅 IPv4","仅 IPv6","智能切换"};
     static Color ink=Color.FromArgb(15,30,45),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(246,248,250),muted=Color.FromArgb(54,70,88);
     static Font small=new Font("Microsoft YaHei UI",9),normal=new Font("Microsoft YaHei UI",10),heavy=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
@@ -232,7 +267,7 @@ partial class DesktopApp:Form{
             Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),@"Microsoft\Edge\Application\msedge.exe"));
             foreach(var home in LauncherRoots())Add(Path.Combine(home,"launcher.exe"));
             Add(Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamExe","")).Replace('/',Path.DirectorySeparatorChar));
-        }else foreach(string path in (Registry.GetValue(Settings,"Selected",null) as string[] ?? Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6","Selected",null) as string[])??new string[0])Add(path);
+        }else foreach(string path in (ReadSetting("Selected") as string[])??new string[0])Add(path);
         if(!verify)RestoreLayout();last=Meter.Clock.ElapsedMilliseconds;Refill();Tick();clock.Start();
         if(admin&&!verify&&meter!=null&&meter.listening&&Environment.GetCommandLineArgs().Contains("--steam-smart")){
             var steamApps=entries.Where(x=>String.Equals(Path.GetFileName(x.path),"steam.exe",StringComparison.OrdinalIgnoreCase)||String.Equals(Path.GetFileName(x.path),"steamwebhelper.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -305,7 +340,7 @@ partial class DesktopApp:Form{
         if(RequestAdmin(args))return;
         using(var mutex=new Mutex(false,"Local\\AppV6Board"+(verify?"Test":admin?"Admin":"Preview"))){
             try{if(!mutex.WaitOne(0)){MessageBox.Show("助手已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
-            try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动 v-download");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
+            try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
         }
     }
 }

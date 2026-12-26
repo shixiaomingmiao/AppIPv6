@@ -49,7 +49,7 @@ partial class DesktopApp {
     }
     bool restoring;
     void RestoreLayout(){
-        ParseLayout(Registry.GetValue(Settings,"Layout2",null) as string[]??new string[0]);
+        ParseLayout(ReadSetting("Layout2") as string[]??new string[0]);
         if(!admin)return;
         restoring=true;
         try{foreach(int m in new[]{1,2,3}){
@@ -140,10 +140,11 @@ partial class DesktopApp {
                 using(var list=search.Get()){
                     foreach(System.Management.ManagementObject o in list)using(o){
                         string host=Convert.ToString(o["Entry"]).TrimEnd('.').ToLowerInvariant();
-                        if(Preference.Video(host)&&Convert.ToInt64(o["TimeToLive"])>0)result.Add(new[]{host,Convert.ToString(o["Data"])});
+                        if(Convert.ToInt64(o["TimeToLive"])>0)result.Add(new[]{host,Convert.ToString(o["Data"]),Convert.ToString(o["TimeToLive"])});
                     }
                 }
-                return result;
+                var ips=new HashSet<string>(result.Where(r=>Preference.Video(r[0])).Select(r=>r[1]));
+                return result.Where(r=>ips.Contains(r[1])).ToList();
             });
             if(closed||oldNetwork!=network)return;
             foreach(var x in active)lock(x.c)if(x.c.pref!=null)x.c.pref.ImportVideo(rows,Meter.Clock.ElapsedMilliseconds);

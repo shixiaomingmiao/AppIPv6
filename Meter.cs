@@ -37,7 +37,7 @@ class Meter:IDisposable {
     static void Check(uint x){if(x!=0)throw new Exception("ETW "+x);}
     public Meter(){
         if(IntPtr.Size!=8)throw new NotSupportedException();
-        string title="AppIPv6-"+Process.GetCurrentProcess().Id;
+        string title=Process.GetCurrentProcess().ProcessName+"-"+Process.GetCurrentProcess().Id;
         props=Buffer(1152);file=Buffer(512);name=Marshal.StringToHGlobalUni(title);
         try{
             // EVENT_TRACE_PROPERTIES, x64. Real time only, no ETL on disk.
