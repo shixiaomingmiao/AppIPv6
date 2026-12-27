@@ -36,8 +36,8 @@ sealed class Gate : IDisposable {
     [DllImport(dll)] static extern uint FwpmTransactionCommit0(IntPtr h);
     static void Check(uint code){if(code!=0)throw new Exception("Windows 筛选平台返回 0x"+code.ToString("X8"));}
     public int Count;
-    public Gate(IEnumerable<string> paths,IPAddress[] ips,bool blockV6=false,bool prefer=false,IPEndPoint[] exact=null,IPEndPoint[] udp=null,IPEndPoint[] tcp=null){
-        if(IntPtr.Size!=8 || ips.Length>256)throw new Exception("系统架构或节点数不支持");
+    public Gate(IEnumerable<string> paths,IPAddress[] ips,bool blockV6=false,bool prefer=false,IPEndPoint[] exact=null,IPEndPoint[] udp=null,IPEndPoint[] tcp=null,bool reauthorize=false){
+        if(IntPtr.Size!=8 || ips.Length>320)throw new Exception("系统架构或节点数不支持");
         var s=new Session{flags=1}; // FWPM_SESSION_FLAG_DYNAMIC
         IntPtr name=Marshal.StringToHGlobalUni("AppIPv6 临时下载规则"),buf=Marshal.AllocHGlobal(200);
         try{
@@ -56,7 +56,7 @@ sealed class Gate : IDisposable {
                         else c=new Condition{key=new Guid("b235ae9a-1d64-49b8-a44c-5ff3d9095045"),type=3,value=new IntPtr((long)BitConverter.ToUInt32(ip.GetAddressBytes().Reverse().ToArray(),0))};
                         Marshal.StructureToPtr(c,buf+40,false);
                         if(prefer){
-                            Marshal.StructureToPtr(new Condition{key=new Guid("632ce23b-5167-435c-86d7-e903684aa80c"),match=8,type=3,value=new IntPtr(5)},buf+80,false);
+                            Marshal.StructureToPtr(new Condition{key=new Guid("632ce23b-5167-435c-86d7-e903684aa80c"),match=8,type=3,value=new IntPtr(reauthorize?1:5)},buf+80,false);
                             bool hasUdp=udp!=null&&exact!=null&&Array.IndexOf(udp,exact[index])>=0;
                             bool hasTcp=tcp==null||exact==null||Array.IndexOf(tcp,exact[index])>=0;
                             foreach(int protocol in hasUdp?(hasTcp?new[]{6,17}:new[]{17}):new[]{6}){

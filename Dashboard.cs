@@ -34,7 +34,7 @@ static class TraceLocal {
 class Entry {
     readonly Queue<long[]> window=new Queue<long[]>();
     public long four,six,nextLog;
-    public string rules {get{return "TCP规则="+lastIps.Length+" UDP规则="+lastUdp.Length;}}
+    public string rules {get{return "TCP规则="+lastIps.Length+" UDP规则="+lastUdp.Length+" 下载限制="+(hardTcp.Length+hardUdp.Length);}}
     public static string State(long v4,long v6){
         if(v4+v6==0)return "等待流量";
         if(v4==0)return "仅 IPv6";
@@ -77,15 +77,30 @@ class Entry {
     public int mode;
     public Gate rule;
     IPEndPoint[] lastIps=new IPEndPoint[0];
+    Gate downloadGate;
+    IPEndPoint[] hardTcp=new IPEndPoint[0],hardUdp=new IPEndPoint[0];
+    void DownloadRules(IPEndPoint[] tcp,IPEndPoint[] udp){
+        if(tcp.SequenceEqual(hardTcp)&&udp.SequenceEqual(hardUdp)&&
+            (downloadGate==null||downloadGate.Renew()))return;
+        var targets=tcp.Union(udp).ToArray();
+        Gate next=targets.Length==0?null:new Gate(new[]{path},targets.Select(x=>x.Address).ToArray(),false,true,targets,udp,tcp,true);
+        if(next!=null)next.Renew();
+        if(downloadGate!=null)downloadGate.Dispose();
+        downloadGate=next;hardTcp=tcp;hardUdp=udp;
+        Log("下载限制 TCP="+tcp.Length+" UDP="+udp.Length);
+    }
     public void Fresh(){
         if(mode!=3)return;
         if(rule!=null){rule.Dispose();rule=null;}
+        DownloadRules(new IPEndPoint[0],new IPEndPoint[0]);
         ClearWindow();lastUdp=new IPEndPoint[0];lock(c)c.pref=new Preference(path);
         lastIps=new IPEndPoint[0];
     }
     public void Update(long now){
         if(mode!=3)return;
-        IPEndPoint[] ips,udp;lock(c){ips=c.pref.Candidates(now);udp=c.pref.Udp;}
+        IPEndPoint[] ips,udp,strongTcp,strongUdp;
+        lock(c){ips=c.pref.Candidates(now);udp=c.pref.Udp;strongTcp=c.pref.HardTcp;strongUdp=c.pref.HardUdp;}
+        DownloadRules(strongTcp,strongUdp);
         if(udp.SequenceEqual(lastUdp)&&ips.SequenceEqual(lastIps)&&(rule==null||rule.Renew()))return;
         if(rule!=null){rule.Dispose();rule=null;}
         var targets=ips.Union(udp).ToArray();
@@ -102,6 +117,7 @@ class Entry {
         if(mode==m)return;
         Gate next=m==0||m==3?null:new Gate(new[]{path},new IPAddress[]{null},m==1);
         try{if(rule!=null)rule.Dispose();}catch{if(next!=null)next.Dispose();throw;}
+        DownloadRules(new IPEndPoint[0],new IPEndPoint[0]);
         ClearWindow();lastUdp=new IPEndPoint[0];Log("模式="+new[]{"不限制","仅IPv4","仅IPv6","智能切换"}[m]);mode=m;rule=next;lastIps=new IPEndPoint[0];lock(c)c.pref=m==3?new Preference(path):null;
     }
 }
@@ -241,13 +257,19 @@ partial class DesktopApp:Form{
         grid.Columns[0].DefaultCellStyle.Padding=new Padding(Px(44),0,0,0);
         PerformLayout();
         Shown+=(s,e)=>Begin();clock.Tick+=(s,e)=>Tick();
-        FormClosing+=(s,e)=>{closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)if(i!=null)i.Dispose();foreach(var folder in folders.Values)if(folder.image!=null)folder.image.Dispose();};
+        if(!verify){Preference.policy=LoadPolicy();InitTray();}
+        FormClosing+=(s,e)=>{
+            if(!exiting&&background&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}
+            closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)if(i!=null)i.Dispose();foreach(var folder in folders.Values.Concat(labels.Values))if(folder.image!=null)folder.image.Dispose();};
     }
     void PaintCell(object sender,DataGridViewCellPaintingEventArgs e){
         if(e.RowIndex<0||e.ColumnIndex!=0)return;
         e.Paint(e.ClipBounds,DataGridViewPaintParts.All);
         var line=grid.Rows[e.RowIndex].Tag as Line;if(line!=null&&line.parent)PaintFolder(e.Graphics,e.CellBounds,line);if(line==null||line.parent){e.Handled=true;return;}var item=line.set[0];Icon i;
-        if(item!=null&&icons.TryGetValue(item.path,out i)&&i!=null){
+        Folder custom;
+        if(item!=null&&labels.TryGetValue(item.path,out custom)&&custom.image!=null){
+            int size=Px(23);e.Graphics.DrawImage(custom.image,new Rectangle(e.CellBounds.X+Px(line.child?22:12),e.CellBounds.Y+(e.CellBounds.Height-size)/2,size,size));
+        }else if(item!=null&&icons.TryGetValue(item.path,out i)&&i!=null){
             int side=(int)(23*e.Graphics.DpiX/96f);e.Graphics.DrawIcon(i,new Rectangle(e.CellBounds.X+Px(line.child?22:12),e.CellBounds.Y+(e.CellBounds.Height-side)/2,side,side));
         }e.Handled=true;
     }
@@ -259,7 +281,7 @@ partial class DesktopApp:Form{
     }
     void Elevate(int requested=0){try{
         string extra=requested==0?"":"--selection="+requested+","+String.Join(",",entries.Select((x,i)=>picked.Contains(x)?i:-1).Where(i=>i>=0));
-        Process.Start(new ProcessStartInfo(Application.ExecutablePath,extra){Verb="runas",UseShellExecute=true});Close();}catch{status.Text="未获得管理员权限";}}
+        Process.Start(new ProcessStartInfo(Application.ExecutablePath,extra){Verb="runas",UseShellExecute=true});exiting=true;Close();}catch{status.Text="未获得管理员权限";}}
     void ResetAll(){foreach(var x in entries)x.Set(0);DrawModes();}
     async void Begin(){
         if(admin&&!verify)try{meter=new Meter();}catch(Exception ex){status.Text=ex.Message;}

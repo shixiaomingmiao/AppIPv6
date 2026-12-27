@@ -39,8 +39,45 @@ partial class DesktopApp{
             ClientSize=new Size(width,height),StartPosition=FormStartPosition.CenterParent,
             FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false};
     }
+    bool background,exiting;
+    void RestoreWindow(){
+        if(!Enabled){foreach(Form f in OwnedForms)if(f.Visible)f.Activate();return;}
+        Show();if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        Activate();BringToFront();
+    }
+    void InitTray(){
+        background=Option("Background",1)==1;
+        var menu=new ContextMenuStrip{Font=normal,Renderer=new MenuSkin(),ShowImageMargin=false,ShowCheckMargin=false};
+        menu.Items.Add("打开主窗口",null,(s,e)=>RestoreWindow());
+        var settings=menu.Items.Add("设置",null,(s,e)=>{RestoreWindow();if(Enabled)Preferences();});
+        menu.Items.Add(new ToolStripSeparator());
+        var quit=menu.Items.Add("退出程序",null,(s,e)=>{exiting=true;Close();});
+        int width=menu.Items.OfType<ToolStripMenuItem>().Max(item=>TextRenderer.MeasureText(item.Text,normal).Width)+Px(38);
+        foreach(var item in menu.Items.OfType<ToolStripMenuItem>()){
+            item.AutoSize=false;item.Size=new Size(width,Px(33));
+        }
+        if(verify){
+            menu.Show(this,new Point(30,30));
+            using(var bmp=new Bitmap(menu.Width,menu.Height)){
+                menu.DrawToBitmap(bmp,menu.ClientRectangle);bmp.Save("tray-test.png");
+            }
+            menu.Close();
+        }
+        menu.Opening+=(s,e)=>settings.Enabled=quit.Enabled=Enabled;
+        var tray=new NotifyIcon{Icon=Icon,Text=Text+(admin?" · 管理员":" · 预览"),ContextMenuStrip=menu,Visible=true};
+        tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreWindow();};
+        FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();menu.Dispose();};
+    }
+    static Preference.Policy LoadPolicy(){
+        var p=new Preference.Policy();
+        p.retry=Option("SmartRetry",1)==1;p.force=Option("SmartForce",1)==1;
+        for(int i=0;i<p.values.Length;i++){
+            p.Load(i,ReadSetting(p.keys[i]));
+        }
+        return p;
+    }
     void Preferences(){
-        using(var f=Popup("设置",470,330)){
+        using(var f=Popup("设置",540,579)){
             Txt(f,"启动",24,13,360,32,heavy,ink);
             var login=new CheckBox{Text="开机自启动",ForeColor=ink};
             login.SetBounds(25,51,410,30);f.Controls.Add(login);
@@ -52,11 +89,53 @@ partial class DesktopApp{
             Txt(f,"默认连接方式",24,163,176,36,heavy,ink);
             var combo=new ComboBox{Font=normal,DropDownStyle=ComboBoxStyle.DropDownList};
             combo.Items.AddRange(modes);combo.SelectedIndex=Option("DefaultMode",3);
-            combo.SetBounds(219,162,226,38);f.Controls.Add(combo);
+            combo.SetBounds(260,162,253,38);f.Controls.Add(combo);
             Txt(f,"仅用于新添加的程序。已有程序保留各自的设置。",24,208,424,34,small,muted);
-            f.CancelButton=Btn(f,"取消",201,266,112,()=>f.Close());
-            f.AcceptButton=Btn(f,"保存",325,266,120,()=>{
+            Txt(f,"关闭窗口时",24,251,195,36,heavy,ink);
+            var exit=new RadioButton{Text="退出程序",Appearance=Appearance.Button,TextAlign=ContentAlignment.MiddleCenter,FlatStyle=FlatStyle.Flat};
+            var hide=new RadioButton{Text="后台运行",Appearance=Appearance.Button,TextAlign=ContentAlignment.MiddleCenter,FlatStyle=FlatStyle.Flat};
+            int x=260;
+            foreach(var r in new[]{exit,hide}){
+                r.SetBounds(x,250,127,38);x+=126;r.FlatAppearance.BorderColor=green;
+                r.FlatAppearance.CheckedBackColor=green;
+                r.CheckedChanged+=(s,e)=>{r.ForeColor=r.Checked?Color.White:green;r.BackColor=r.Checked?green:Color.White;};
+                r.ForeColor=green;r.BackColor=Color.White;f.Controls.Add(r);
+            }
+            hide.Checked=background;exit.Checked=!background;
+            var p=LoadPolicy();
+            var retry=new CheckBox{Text="智能模式 · IPv4 下载期间重试 IPv6",Checked=p.retry,ForeColor=ink};
+            var force=new CheckBox{Text="智能模式 · 下载强制使用 IPv6",Checked=p.force,ForeColor=ink};
+            retry.SetBounds(25,302,480,30);force.SetBounds(25,384,480,30);
+            f.Controls.AddRange(new Control[]{retry,force});
+            var fields=new TextBox[5];
+            int[] left={65,249,25,174,356};
+            for(int i=0;i<5;i++){
+                var box=fields[i]=new TextBox{MaxLength=5,Text=p.values[i]==0?"":p.values[i].ToString(),TextAlign=HorizontalAlignment.Center};
+                box.SetBounds(left[i],i<2?336:419,i==3?94:76,32);f.Controls.Add(box);
+            }
+            Txt(f,"每",25,337,38,33,normal,ink);
+            Txt(f,"秒  或累计",149,337,100,33,small,ink);
+            Txt(f,"MiB 后重试",337,337,170,33,small,ink);
+            Txt(f,"秒内均速",107,420,67,33,small,ink);
+            Txt(f,"KiB/s 或",274,420,81,33,small,ink);
+            Txt(f,"MiB",440,420,70,33,small,ink);
+            Action sync=()=>{for(int i=0;i<5;i++)fields[i].Enabled=i<2?retry.Checked:force.Checked;};
+            retry.CheckedChanged+=(s,e)=>sync();force.CheckedChanged+=(s,e)=>sync();sync();
+            Txt(f,"速度和流量留空表示不限制该项，两个秒数必填。",24,460,495,24,small,muted);
+            Txt(f,"强制模式会阻断命中节点的 IPv4，可能中断下载或同节点登录。",24,484,495,24,small,muted);
+            f.CancelButton=Btn(f,"取消",269,516,112,()=>f.Close());
+            f.AcceptButton=Btn(f,"保存",393,516,120,()=>{
                 try{
+                    for(int i=0;i<5;i++){
+                        int v;
+                        if(Preference.Policy.Optional(i)&&String.IsNullOrWhiteSpace(fields[i].Text)){p.values[i]=0;continue;}
+                        if(!fields[i].Enabled)continue;
+                        if(!int.TryParse(fields[i].Text,out v)||v<p.min[i]||v>p.max[i]){
+                            MessageBox.Show(f,"请输入 "+p.min[i]+" 到 "+p.max[i]+" 之间的整数。","参数范围");
+                            fields[i].Focus();fields[i].SelectAll();return;
+                        }
+                        p.values[i]=v;
+                    }
                     using(var run=Registry.CurrentUser.CreateSubKey(LoginKey)){
                         string current=run.GetValue(LoginName) as string;
                         if(login.Checked){
@@ -67,6 +146,16 @@ partial class DesktopApp{
                     }
                     Registry.SetValue(Settings,"RunAdmin",elevate.Checked?1:0);
                     Registry.SetValue(Settings,"DefaultMode",combo.SelectedIndex);
+                    Registry.SetValue(Settings,"Background",hide.Checked?1:0);
+                    Registry.SetValue(Settings,"SmartRetry",retry.Checked?1:0);
+                    Registry.SetValue(Settings,"SmartForce",force.Checked?1:0);
+                    for(int i=0;i<5;i++)Registry.SetValue(Settings,p.keys[i],p.values[i]);
+                    background=hide.Checked;
+                    var next=LoadPolicy();
+                    if(!Preference.policy.Same(next)){
+                        Preference.policy=next;
+                        foreach(var item in entries)item.Fresh();
+                    }
                     f.Close();
                 }catch(Exception ex){MessageBox.Show(f,ex.Message,"保存失败");}
             },true);

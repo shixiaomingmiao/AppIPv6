@@ -133,15 +133,15 @@ partial class DesktopApp{
     }
     void RemoveSet(Entry[] a){
         if(a.Length==0)return;
-        string target=a.Length==1?"「"+a[0].title+"」 ("+Path.GetFileName(a[0].path)+")":a.Length+" 个程序";
+        string target=a.Length==1?"「"+DisplayName(a[0])+"」 ("+Path.GetFileName(a[0].path)+")":a.Length+" 个程序";
         if(!ConfirmRemoval("确定从列表移出"+target+"并解除网络限制？"))return;
         ApplySet(a,0);if(a.Any(x=>x.mode!=0))return;
         foreach(var k in a.Select(GroupOf).Distinct().ToArray())if(folders.ContainsKey(k)&&!entries.Any(x=>GroupOf(x)==k&&!a.Contains(x))){var folder=folders[k];if(folder.image!=null)folder.image.Dispose();folders.Remove(k);open.Remove(k);}
-        foreach(var x in a){picked.Remove(x);entries.Remove(x);owner.Remove(x.path);desired.Remove(x.path);}Save();Refill();
+        foreach(var x in a){picked.Remove(x);entries.Remove(x);ForgetLabel(x.path);owner.Remove(x.path);desired.Remove(x.path);}Save();Refill();
     }
     void Render(Entry[] a,string key,bool child){
         bool parent=!child&&IsGroup(key,a.Length);
-        string title=parent?Title(key)+" ("+a.Length+")":child?Path.GetFileName(a[0].path):a[0].title;
+        string title=parent?Title(key)+" ("+a.Length+")":DisplayName(a[0],child);
         var r=grid.Rows[grid.Rows.Add(title,"","—","—","—","—","—","×",CheckState.Unchecked)];
         r.Tag=new Line{set=a,key=key,child=child,parent=parent};r.Cells[6].ToolTipText="查看智能切换的下载节点";r.Cells[0].ToolTipText=String.Join("\n",a.Select(x=>x.path));
         if(child){r.DefaultCellStyle.BackColor=paper;r.Height=Px(49);r.Cells[0].Style.Font=small;r.Cells[0].Style.Padding=new Padding(Px(53),0,0,0);}
@@ -188,7 +188,7 @@ partial class DesktopApp{
     }
 
     void ShowNodes(Entry[] apps){
-        var f=new Form{Text="节点详情 · "+apps[0].title,Font=normal,ClientSize=new Size(945,380),StartPosition=FormStartPosition.CenterParent,BackColor=paper};
+        var f=new Form{Text="节点详情 · "+DisplayName(apps[0]),Font=normal,ClientSize=new Size(945,380),StartPosition=FormStartPosition.CenterParent,BackColor=paper};
         var table=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,GridLines=false,BorderStyle=BorderStyle.None};
         string[] titles={"程序","域名","远端地址","处理方式","接收速度","累计接收"};
         int[] widths={125,192,224,180,105,94};
@@ -211,16 +211,71 @@ partial class DesktopApp{
         };
         timer.Tick+=(s,e)=>refresh();f.FormClosed+=(s,e)=>timer.Dispose();f.Scale(new SizeF(scale,scale));for(int i=0;i<widths.Length;i++)table.Columns[i].Width=Px(widths[i]);f.Show(this);refresh();timer.Start();
     }
+    static readonly string pickerTestName="picker-"+Guid.NewGuid().ToString("N")+".tsv";
+    static string pickerFile{get{return Path.Combine(verify?Path.GetTempPath():Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6"),
+        verify?pickerTestName:"picker-v1.tsv");}}
+    static Dictionary<string,string> ReadPicker(){
+        var data=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        try{
+            foreach(string row in File.ReadAllLines(pickerFile)){
+                var parts=row.Split('\t');
+                if(parts.Length!=3||parts[1].Length==0||!Valid(parts[0]))continue;
+                data[parts[0]]=parts[1];
+                lock(products)if(!products.ContainsKey(parts[0]))products[parts[0]]=parts[2];
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return data;
+    }
+    static string PickerText(string text){return text.Replace('\t',' ').Replace('\r',' ').Replace('\n',' ');}
+    static void WritePicker(Dictionary<string,string> data){
+        string temp=pickerFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(pickerFile));
+            using(var output=new StreamWriter(temp)){
+                foreach(var pair in data){
+                    string product;
+                    lock(products)products.TryGetValue(pair.Key,out product);
+                    output.WriteLine(pair.Key+"\t"+PickerText(pair.Value)+"\t"+PickerText(product??""));
+                }
+            }
+            if(File.Exists(pickerFile))File.Replace(temp,pickerFile,null);
+            else File.Move(temp,pickerFile);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    Task<Dictionary<string,string>> pickerScan;
+    Task<Dictionary<string,string>> RefreshPicker(Dictionary<string,string> cache){
+        if(pickerScan!=null&&!pickerScan.IsCompleted)return pickerScan;
+        return pickerScan=Task.Run(()=>{
+            var merged=new Dictionary<string,string>(cache,StringComparer.OrdinalIgnoreCase);
+            foreach(var pair in Inventory()){
+                if(!merged.ContainsKey(pair.Key))Key(pair.Key);
+                merged[pair.Key]=pair.Value;
+            }
+            try{WritePicker(merged);}catch(IOException){}catch(UnauthorizedAccessException){}
+            return merged;
+        });
+    }
     void Choose(){
         if(changing)return;changing=true;
         try{using(var pictures=new ImageList())using(var loader=new System.Windows.Forms.Timer{Interval=20})using(var f=new Form{Text="添加应用",BackColor=paper,Font=normal,ClientSize=new Size(768,575),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
             var query=new TextBox{Font=normal};query.Tag="搜索应用名称或程序路径";query.SetBounds(22,15,480,32);f.Controls.Add(query);
-            var info=Txt(f,"正在扫描…",514,17,235,34,small,muted);
+            var info=Txt(f,"",514,17,235,34,small,muted);
             var allButton=new CheckBox{Text="全选",AutoCheck=false};allButton.SetBounds(24,57,250,32);f.Controls.Add(allButton);
             var tree=new TreeView{Font=normal,CheckBoxes=true,ShowLines=false,ShowPlusMinus=true,ShowRootLines=true,FullRowSelect=true,HideSelection=false,BorderStyle=BorderStyle.None,ItemHeight=31,ShowNodeToolTips=true};
-            var size=Px(20);
-            pictures.ColorDepth=ColorDepth.Depth32Bit;pictures.ImageSize=new Size(size,size);
-            pictures.Images.Add(SystemIcons.Application);
+            // TreeView places its image slot directly against the native checkbox.
+            int size=Px(20),leftGap=Px(7),rightGap=Px(3);
+            pictures.ColorDepth=ColorDepth.Depth32Bit;
+            pictures.ImageSize=new Size(leftGap+size+rightGap,size);
+            pictures.Handle.ToInt64(); // Materialize images before disposing the temporary bitmaps.
+            Func<Icon,int> addIcon=icon=>{
+                using(var image=new Bitmap(pictures.ImageSize.Width,size)){
+                    using(var g=Graphics.FromImage(image))g.DrawIcon(icon,new Rectangle(leftGap,0,size,size));
+                    pictures.Images.Add(image);
+                    return pictures.Images.Count-1;
+                }
+            };
+            addIcon(SystemIcons.Application);
             tree.ImageList=pictures;tree.ImageIndex=tree.SelectedImageIndex=0;
             var indices=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
             var pending=new Queue<TreeNode>();
@@ -235,7 +290,7 @@ partial class DesktopApp{
                     if(!indices.TryGetValue(path,out index)){
                         index=0;
                         try{using(var icon=Icon.ExtractAssociatedIcon(path)){
-                            if(icon!=null){pictures.Images.Add(icon);index=pictures.Images.Count-1;}
+                            if(icon!=null)index=addIcon(icon);
                         }}catch{}
                         indices[path]=index;
                     }
@@ -246,6 +301,8 @@ partial class DesktopApp{
             loader.Tick+=(s,e)=>loadBatch();
             tree.SetBounds(22,95,724,409);f.Controls.Add(tree);
             var all=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);var chosen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scanning=Txt(f,"正在扫描…",300,56,440,32,small,muted);
+            scanning.TextAlign=ContentAlignment.MiddleRight;
             bool updating=false;var visible=new string[0];var expanded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Action sync=()=>{
                 updating=true;
@@ -291,21 +348,57 @@ partial class DesktopApp{
             Btn(f,"取消",496,519,110,()=>f.Close());
             Btn(f,"添加",618,519,128,()=>{AddChosen(chosen);f.Close();},true);
             f.Shown+=async(s,e)=>{
-                try{var results=await Task.Run(()=>{var d=Inventory();foreach(var p in d.Keys)Key(p);return d;});if(f.IsDisposed||!f.Visible)return;
-                    foreach(var pair in results)if(!entries.Any(x=>x.path.Equals(pair.Key,StringComparison.OrdinalIgnoreCase)))all[pair.Key]=pair.Value;
-                    draw();
+                try{
+                    var cache=await Task.Run(()=>ReadPicker());
+                    var scan=RefreshPicker(cache);
+                    if(f.IsDisposed||!f.Visible)return;
+                    var listed=new HashSet<string>(entries.Select(x=>x.path),StringComparer.OrdinalIgnoreCase);
+                    Func<Dictionary<string,string>,bool> merge=data=>{
+                        bool changed=false;
+                        foreach(var pair in data){
+                            if(listed.Contains(pair.Key)||all.ContainsKey(pair.Key))continue;
+                            all.Add(pair.Key,pair.Value);changed=true;
+                        }
+                        return changed;
+                    };
+                    if(merge(cache)){
+                        scanning.Text="已加载本地列表，正在扫描新应用…";
+                        draw();
+                    }
                     if(verify){
+                        query.Text="HYPHelper.exe";
+                        if(visible.Length!=1)throw new Exception("cached picker not ready");
+                        toggleVisible();
+                    }
+                    var results=await scan;
+                    if(f.IsDisposed||!f.Visible)return;
+                    scanning.Text="";
+                    if(merge(results)||all.Count==0){
+                        var top=tree.TopNode;
+                        string anchor=top==null?null:((string[])top.Tag)[0];
+                        draw();
+                        if(anchor!=null)foreach(TreeNode node in tree.Nodes){
+                            if(((string[])node.Tag).Contains(anchor,StringComparer.OrdinalIgnoreCase)){
+                                tree.TopNode=node;break;
+                            }
+                        }
+                    }
+                    if(verify){
+                        if(query.Text!="HYPHelper.exe"||visible.Length!=1||!chosen.SetEquals(visible)||all.Count<5)
+                            throw new Exception("picker merge lost selection");
+                        toggleVisible();
                         query.Text="米哈游启动器";
                         var group=tree.Nodes.Cast<TreeNode>().Single(x=>x.Nodes.Count>=5&&GroupTitle(Key(((string[])x.Tag)[0]))=="米哈游启动器");if(group.Nodes.Count<5)throw new Exception("picker group failed");
                         while(pending.Count>0)loadBatch();if(group.ImageIndex<=0||group.Nodes[0].ImageIndex<=0)throw new Exception("picker icons");toggleRow(group,TreeViewHitTestLocations.Image);if(chosen.Count!=group.Nodes.Count)throw new Exception("picker check failed");
                         query.Text="HYPHelper.exe";int before=chosen.Count;toggleVisible();
+                        using(var bmp=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bmp,new Rectangle(Point.Empty,f.Size));bmp.Save("picker-single.png");}
                         if(chosen.Count!=before-1)throw new Exception("filtered deselect failed");
                         toggleVisible();if(chosen.Count!=before)throw new Exception("filtered select failed");
                         query.Text="米哈游启动器";tree.Nodes.Cast<TreeNode>().First(x=>x.Nodes.Count>=5).Expand();
                         using(var bmp=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bmp,new Rectangle(Point.Empty,f.Size));bmp.Save("picker.png");}
                         f.Close();
                     }
-                }catch(Exception err){if(verify){File.WriteAllText("picker-errors.txt",err.ToString());Environment.Exit(8);}if(!f.IsDisposed)info.Text="可手动选择程序";}
+                }catch(Exception err){if(verify){File.WriteAllText("picker-errors.txt",err.ToString());Environment.Exit(8);}if(!f.IsDisposed&&f.Visible)scanning.Text="扫描未完成，可浏览本地程序";}
             };
             f.Scale(new SizeF(scale,scale));StyleDialog(f);tree.ItemHeight=Px(31);f.ShowDialog(this);
         }}finally{changing=false;}
@@ -370,13 +463,18 @@ partial class DesktopApp{
         Pick(line.set,false);
         folders["menu-demo"]=new Folder("演示组","1");Refill();
         var solo=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).First(t=>!t.parent&&!t.child);
-        PrepareMenu(solo);if(actions.Items.Count!=4||actions.Items[3].Text!="移出列表 (1)"||actions.Items[1].Text!="创建分组")throw new Exception("solo menu");
+        var example=solo.set[0];
+        labels[example.path]=new Folder("演示应用","0");
+        var labelRecords=Records();ForgetLabel(example.path);ParseLayout(labelRecords.Where(v=>v.StartsWith("A\t")).ToArray());
+        if(DisplayName(example,true)!="演示应用")throw new Exception("app label");
+        ForgetLabel(example.path);EditFolder(null,example);
+        PrepareMenu(solo);if(actions.Items[0].Text!="编辑应用"||actions.Items.Count!=5||actions.Items[4].Text!="移出列表 (1)"||actions.Items[2].Text!="创建分组")throw new Exception("solo menu");
         Pick(line.set,false);
         for(int pass=0;pass<12;pass++){
             if(pass==1)picked.Remove(line.set[0]);
             if(pass==3)picked.Add(entries.First());
             PrepareMenu(pass%2==0?child:line);
-            if(pass%2==0?(actions.Items.Count!=4||actions.Items[1].Text!="移出分组"||actions.Items[3].Text!="移出列表 ("+picked.Count+")"||actions.Items[3].ForeColor!=Color.Firebrick):(actions.Items.Count!=3||actions.Items[2].Text!="解散分组"))throw new Exception("context menu");
+            if(pass%2==0?(actions.Items.Count!=5||actions.Items[0].Text!="编辑应用"||actions.Items[2].Text!="移出分组"||actions.Items[4].Text!="移出列表 ("+picked.Count+")"||actions.Items[4].ForeColor!=Color.Firebrick):(actions.Items.Count!=3||actions.Items[2].Text!="解散分组"))throw new Exception("context menu");
             actions.Show(grid,new Point(Px(88),Px(60)));
             if(pass==0){
                 var move=actions.Items.OfType<ToolStripMenuItem>().FirstOrDefault(m=>m.HasDropDownItems);
@@ -408,10 +506,15 @@ partial class DesktopApp{
         Lamp(lamp4,true);Lamp(lamp6,false);
         using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,new Rectangle(Point.Empty,Size));bmp.Save("groups.png");}foreach(var z in line.set){z.mode=0;z.six=0;}
         SelectSet(solo.set);PrepareMenu(solo);
-        if(actions.Items[3].Text!="移出列表 ("+(line.set.Length+1)+")")throw new Exception("mixed selection");
-        PrepareMenu(child);actions.Items[3].PerformClick();await Task.Delay(100);
+        if(actions.Items[4].Text!="移出列表 ("+(line.set.Length+1)+")")throw new Exception("mixed selection");
+        PrepareMenu(child);actions.Items[4].PerformClick();await Task.Delay(100);
         if(picked.Count!=0||grid.Rows.Count!=n-2||entries.Contains(solo.set[0])||line.set.Any(entries.Contains))throw new Exception("remove");
-        Choose();
+        try{
+            WritePicker(new Dictionary<string,string>{{filter[0],all[filter[0]]}});
+            Choose();
+            var refreshed=ReadPicker();
+            if(!refreshed.ContainsKey(filter[0])||refreshed.Count<5)throw new Exception("picker cache update");
+        }finally{File.Delete(pickerFile);}
         if(admin){
             var pre=entries.ToArray();var probe=new[]{new Entry(Path.GetFullPath("MeterTest.exe"),"MeterTest"),new Entry(Path.GetFullPath(Path.GetFileNameWithoutExtension(Application.ExecutablePath)+"-Test.exe"),"GateTest")};
             foreach(int mode in new[]{1,2,3,0}){ApplySet(probe,mode);if(probe.Any(x=>x.mode!=mode)||pre.Any(x=>x.mode!=0))throw new Exception("batch failed");}
@@ -426,9 +529,18 @@ partial class DesktopApp{
             dummy.Update(20);if(dummy.rule==null||dummy.rule.Count!=1)throw new Exception("UDP only");
             pref.Record(IPAddress.Parse("2606:4700:4700::1111"),443,1,21);
             dummy.Update(22);if(dummy.rule==null||dummy.rule.Count!=2)throw new Exception("dual protocol");dummy.Fresh();
+            Preference.policy=new Preference.Policy{force=true};dummy.Fresh();
+            dummy.c.pref.Record(IPAddress.Parse("1.1.1.1"),443,8<<20,1);
+            dummy.c.pref.Record(IPAddress.Parse("1.1.1.1"),443,8<<20,2,true);
+            dummy.Update(3);if(!dummy.rules.Contains("下载限制=2"))throw new Exception("download gate");
+            Preference.policy=new Preference.Policy();dummy.Fresh();
             foreach(int m in new[]{3,1,2}){dummy.Set(m);SwitchNetwork("changed"+m);if(dummy.mode!=m)throw new Exception("mode lost");}
             dummy.Set(0);entries.Remove(dummy);
         }
-        File.WriteAllText("group-test.txt", "busy retry, backoff, shared IPv6, TCP/UDP, fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        InitTray();background=true;Close();
+        if(Visible||closed)throw new Exception("hide to tray");
+        RestoreWindow();if(!Visible)throw new Exception("tray restore");
+        exiting=true;
+        File.WriteAllText("group-test.txt", "picker cache and merge, tray, labels, force, retry thresholds, busy retry, backoff, shared IPv6, TCP/UDP, fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }
