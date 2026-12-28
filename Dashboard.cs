@@ -16,7 +16,7 @@ using System.Text.RegularExpressions;
 
 static class TraceLocal {
     public static bool enabled;
-    public static readonly string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6","Logs");
+    public static readonly string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"IPv6Tool","Logs");
     public static void Write(string msg){
         if(!enabled)return;
         try{
@@ -122,18 +122,23 @@ class Entry {
     }
 }
 partial class DesktopApp:Form{
-#if LOCAL_IDENTITY
-    const string Settings=@"HKEY_CURRENT_USER\Software\GameIPv6";
-#else
-    const string Settings=@"HKEY_CURRENT_USER\Software\AppIPv6";
-#endif
+    const string Settings=@"HKEY_CURRENT_USER\Software\IPv6Tool";
     static object ReadSetting(string name){
-        object current=Registry.GetValue(Settings,name,null);
-#if !LOCAL_IDENTITY
-        if(current==null&&Registry.GetValue(Settings,"Selected",null)==null)
-            return Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameIPv6",name,null);
-#endif
-        return current;
+        return Registry.GetValue(Settings,name,null);
+    }
+    static void Migrate(){
+        using(var dst=Registry.CurrentUser.CreateSubKey(@"Software\IPv6Tool")){
+            if(dst.GetValue("Migrated")!=null)return;
+            foreach(string id in new[]{"AppIPv6","GameIPv6"}){
+                using(var src=Registry.CurrentUser.OpenSubKey(@"Software\"+id)){
+                    if(src==null||src.GetValue("Selected")==null)continue;
+                    foreach(string key in src.GetValueNames())if(dst.GetValue(key)==null)
+                        dst.SetValue(key,src.GetValue(key),src.GetValueKind(key));
+                    break;
+                }
+            }
+            dst.SetValue("Migrated",1);
+        }
     }
     static string[] modes={"不限制","仅 IPv4","仅 IPv6","智能切换"};
     static Color ink=Color.FromArgb(15,30,45),green=Color.FromArgb(0,112,104),paper=Color.FromArgb(246,248,250),muted=Color.FromArgb(54,70,88);
@@ -216,7 +221,7 @@ partial class DesktopApp:Form{
     public DesktopApp(){
         scale=GetDpiForSystem()/96f;
         SuspendLayout();
-        Font=normal;BackColor=paper;Text="应用 IPv6 助手";StartPosition=FormStartPosition.CenterScreen;
+        Font=normal;BackColor=paper;Text="IPv6 工具";StartPosition=FormStartPosition.CenterScreen;
         AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(1050,625);
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Txt(this,"应用网络",24,14,142,46,new Font("Microsoft YaHei UI",18,FontStyle.Bold),ink);
@@ -246,21 +251,21 @@ partial class DesktopApp:Form{
         SetupBar();
         Controls.Add(grid);empty=Txt(this,"点击「添加应用」选择程序",70,206,890,60,normal,muted);empty.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;empty.TextAlign=ContentAlignment.MiddleCenter;empty.BackColor=Color.White;empty.BringToFront();
         summary=Txt(this,"",25,573,890,38,small,muted);summary.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
-        Btn(this,"本地日志",903,573,122,()=>{
+        Btn(this,"本地日志",921,573,104,()=>{
             try{Directory.CreateDirectory(TraceLocal.dir);Process.Start("explorer.exe",TraceLocal.dir);}catch{MessageBox.Show("无法打开日志目录");}
         }).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
-        summary.Width=626;
-        Btn(this,"设置",670,573,100,Preferences).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
-        Btn(this,"文件下载",781,573,111,Download,true).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+        summary.Width=649;
+        Btn(this,"设置",691,573,104,Preferences).Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+        downloadButton=Btn(this,"文件下载",806,573,104,Download);downloadButton.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
         ResumeLayout(false);Scale(new SizeF(scale,scale));
         MinimumSize=SizeFromClientSize(new Size(Px(965),Px(420)));grid.RowTemplate.Height=Px(55);grid.ColumnHeadersHeight=Px(43);grid.Columns[8].Width=Px(42);
         grid.Columns[0].DefaultCellStyle.Padding=new Padding(Px(44),0,0,0);
         PerformLayout();
         Shown+=(s,e)=>Begin();clock.Tick+=(s,e)=>Tick();
-        if(!verify){Preference.policy=LoadPolicy();InitTray();}
+        if(!verify){Preference.policy=LoadPolicy();InitTray();InitDownloads();}
         FormClosing+=(s,e)=>{
             if(!exiting&&background&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}
-            closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)if(i!=null)i.Dispose();foreach(var folder in folders.Values.Concat(labels.Values))if(folder.image!=null)folder.image.Dispose();};
+            if(!verify&&!ExitDownloads(e.CloseReason)){e.Cancel=true;exiting=false;return;}closed=true;clock.Stop();ResetAll();if(meter!=null)meter.Dispose();foreach(var i in icons.Values)if(i!=null)i.Dispose();foreach(var folder in folders.Values.Concat(labels.Values))if(folder.image!=null)folder.image.Dispose();};
     }
     void PaintCell(object sender,DataGridViewCellPaintingEventArgs e){
         if(e.RowIndex<0||e.ColumnIndex!=0)return;
@@ -280,6 +285,7 @@ partial class DesktopApp:Form{
         if(!icons.ContainsKey(p))try{icons[p]=Icon.ExtractAssociatedIcon(p);}catch{}
     }
     void Elevate(int requested=0){try{
+        if(jobs.Any(j=>j.Active)){MessageBox.Show(this,"请先暂停下载，再切换管理员模式。");return;}
         string extra=requested==0?"":"--selection="+requested+","+String.Join(",",entries.Select((x,i)=>picked.Contains(x)?i:-1).Where(i=>i>=0));
         Process.Start(new ProcessStartInfo(Application.ExecutablePath,extra){Verb="runas",UseShellExecute=true});exiting=true;Close();}catch{status.Text="未获得管理员权限";}}
     void ResetAll(){foreach(var x in entries)x.Set(0);DrawModes();}
@@ -295,7 +301,7 @@ partial class DesktopApp:Form{
             var steamApps=entries.Where(x=>String.Equals(Path.GetFileName(x.path),"steam.exe",StringComparison.OrdinalIgnoreCase)||String.Equals(Path.GetFileName(x.path),"steamwebhelper.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
             if(steamApps.Length>0){
                 ApplySet(steamApps,3);
-                string temp=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6");
+                string temp=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"IPv6Tool");
                 try{Directory.CreateDirectory(temp);File.WriteAllText(Path.Combine(temp,"startup.txt"),Process.GetCurrentProcess().Id+" steam smart: "+steamApps.Count(x=>x.mode==3));}catch{}
             }
         }
@@ -359,9 +365,17 @@ partial class DesktopApp:Form{
     [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
     [STAThread]static void Main(string[] args){
         SetProcessDPIAware();verify=args.Contains("--verify");Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        if(!verify){
+            foreach(string id in new[]{"GameIPv6","AppIPv6"}){
+                if(Process.GetProcessesByName(id).Any(p=>p.SessionId==Process.GetCurrentProcess().SessionId)){
+                    MessageBox.Show("请先在托盘退出旧版 IPv6 助手，再打开 IPv6 工具。");return;
+                }
+            }
+            Migrate();
+        }
         if(RequestAdmin(args))return;
-        using(var mutex=new Mutex(false,"Local\\AppV6Board"+(verify?"Test":admin?"Admin":"Preview"))){
-            try{if(!mutex.WaitOne(0)){MessageBox.Show("助手已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
+        using(var mutex=new Mutex(false,"Local\\IPv6Tool"+(verify?"Test":""))){
+            try{if(!mutex.WaitOne(admin?3000:0)){MessageBox.Show("IPv6 工具已在运行，请查看任务栏。");return;}}catch(AbandonedMutexException){}
             try{TraceLocal.enabled=!verify&&admin;TraceLocal.Write("启动");Application.Run(new DesktopApp());TraceLocal.Write("退出");}finally{mutex.ReleaseMutex();}
         }
     }

@@ -10,8 +10,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-partial class DesktopApp{
-    sealed class DownloadJob{
+using System.Linq;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+
+[assembly:System.Reflection.AssemblyTitle("IPv6 工具")]
+[assembly:System.Reflection.AssemblyProduct("IPv6 Tool")]
+[assembly:System.Reflection.AssemblyVersion("2.0.0.0")]
+public partial class DesktopApp{
+    public sealed class DownloadJob{
         [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
         static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
         static void MarkDownload(string path){
@@ -23,10 +31,6 @@ partial class DesktopApp{
                 }
             }
         }
-        public volatile int percent=-1;
-        public volatile string protocol="连接中";
-        public string temp;
-        public long Length(){try{return new FileInfo(temp).Length;}catch{return 0;}}
         static void CheckHost(Uri url,int version){
             if(!url.IsAbsoluteUri||(url.Scheme!="http"&&url.Scheme!="https")||url.UserInfo.Length!=0||url.IsUnc)
                 throw new IOException("请输入不含账号密码的 HTTP 或 HTTPS 链接。");
@@ -38,117 +42,279 @@ partial class DesktopApp{
             if(version!=0&&version!=family)throw new IOException("目标地址与所选 IP 版本不符。");
             return family==1?"IPv4":"IPv6";
         }
-        public string Run(string link,string path,int version,CancellationToken token){
-            Uri url;if(!Uri.TryCreate(link,UriKind.Absolute,out url))throw new IOException("下载链接格式不正确。");
-            if(File.Exists(path))throw new IOException("文件已存在，请换一个文件名。");
-            temp=Path.Combine(Path.GetDirectoryName(path),".appipv6-"+Guid.NewGuid().ToString("N")+".part");
-            using(File.Open(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){}
-            try{
-                for(int hop=0;hop<=8;hop++){
-                    token.ThrowIfCancellationRequested();CheckHost(url,version);
-                    percent=-1;
-                    string args="--disable --globoff --noproxy \"*\" --proto =http,https --connect-timeout 12 --speed-limit 1 --speed-time 45 --progress-bar --fail "+
-                        (version==1?"-4 ":version==2?"-6 ":"")+"--output \""+temp+"\" --write-out \"%{http_code}\\n%{remote_ip}\\n%{redirect_url}\" --config -";
-                    var psi=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"curl.exe"),args){
-                        UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
-                        StandardOutputEncoding=Encoding.UTF8,WorkingDirectory=Environment.SystemDirectory};
-                    using(var p=new Process{StartInfo=psi}){
-                        p.ErrorDataReceived+=(s,e)=>{
-                            if(e.Data==null)return;
-                            var m=Regex.Match(e.Data,@"(\d{1,3})(?:\.\d+)?%\s*$");
-                            if(m.Success)percent=Math.Min(99,int.Parse(m.Groups[1].Value));
-                        };
-                        p.Start();p.BeginErrorReadLine();
-                        using(token.Register(()=>{try{if(!p.HasExited)p.Kill();}catch{}})){
-                            try{
-                                string encoded=url.GetComponents(UriComponents.HttpRequestUrl,UriFormat.UriEscaped);
-                                byte[] cfg=Encoding.UTF8.GetBytes("url = \""+encoded.Replace("\\","\\\\").Replace("\"","\\\"")+"\"\n");
-                                p.StandardInput.BaseStream.Write(cfg,0,cfg.Length);p.StandardInput.Close();
-                                var output=p.StandardOutput.ReadToEnd().Replace("\r","").Split(new[]{'\n'},3);
-                                p.WaitForExit();token.ThrowIfCancellationRequested();
-                                int code;
-                                if(!int.TryParse(output[0],out code))code=0;
-                                if(p.ExitCode!=0||code<200||code>=400){
-                                    string reason=code>=400?"服务器返回 HTTP "+code:p.ExitCode==6?"域名解析失败":p.ExitCode==28?"连接或传输超时":p.ExitCode==60?"证书校验失败":"无法通过所选网络下载";
-                                    throw new IOException(reason+"（curl "+p.ExitCode+"）");
-                                }
-                                IPAddress ip;
-                                if(output.Length<2||!IPAddress.TryParse(output[1],out ip))throw new IOException("无法确认连接地址。");
-                                protocol=CheckIP(ip,version);
-                                if(code>=300){
-                                    Uri next;
-                                    if(output.Length!=3||!Uri.TryCreate(output[2],UriKind.Absolute,out next)||url.Scheme=="https"&&next.Scheme!="https")
-                                        throw new IOException("重定向无效或降级到非加密连接。");
-                                    url=next;using(File.Create(temp)){}continue;
-                                }
-                                if(code==204||code==206)throw new IOException("服务器未返回完整文件。");
-                                token.ThrowIfCancellationRequested();
-                                MarkDownload(temp);
-                                long size=Length();File.Move(temp,path);temp=null;percent=100;
-                                return "已完成    "+protocol+"    ·    "+SizeText(size);
-                            }finally{if(!p.HasExited){p.Kill();p.WaitForExit();}}
-                        }
+
+        public string Url,Folder,Name,Tag,FinalUrl,Id=Guid.NewGuid().ToString("N");
+        public volatile string State="排队中",Note="";
+        public long Total=-1,Done,V4,V6;
+        public int Mode;
+        public volatile int Limit;
+        public DateTime Finished;
+        [ScriptIgnore] public CancellationTokenSource Stop;
+        [ScriptIgnore] public Task Work;
+        [ScriptIgnore] public long Rate4,Rate6,Last4,Last6;
+        [ScriptIgnore] public string Part{get{return Path.Combine(Folder,".ipv6tool-"+Id+".part");}}
+        [ScriptIgnore] public bool Active{get{return State=="排队中"||State=="下载中"||Work!=null;}}
+        [ScriptIgnore] public bool Ended{get{return Finished!=default(DateTime);}}
+        public static Uri Validate(string link,int mode){
+            Uri u;
+            if(!Uri.TryCreate(link,UriKind.Absolute,out u)||link.Any(char.IsControl))throw new IOException("下载链接格式不正确。");
+            CheckHost(u,mode);return u;
+        }
+        public static string FileTitle(Uri url,string header){
+            string name=Uri.UnescapeDataString(url.AbsolutePath.Split('/').Last());
+            Match ext=Regex.Match(header??"",@"(?i)(?:^|;)\s*filename\*=UTF-8'[^']*'([^;]+)");
+            Match raw=Regex.Match(header??"","(?i)(?:^|;)\\s*filename\\s*=\\s*(?:\"([^\"]+)\"|([^;]+))");
+            if(ext.Success)name=Uri.UnescapeDataString(ext.Groups[1].Value.Trim());
+            else if(raw.Success)name=raw.Groups[1].Value+raw.Groups[2].Value;
+            name=name.Split('/','\\').Last().Trim().TrimEnd('.');
+            foreach(char c in Path.GetInvalidFileNameChars())name=name.Replace(c,'_');
+            name=Regex.Replace(name,@"[\u202a-\u202e\u2066-\u2069]","_");
+            if(name.Length==0)name="download.bin";
+            if(Regex.IsMatch(name,@"(?i)^(con|prn|aux|nul|com\d|lpt\d)(\.|$)"))name="_"+name;
+            if(name.Length>120)name=name.Substring(0,96)+name.Substring(name.Length-24);
+            return name;
+        }
+        static Dictionary<string,string> Header(Stream input,out int code){
+            var h=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            int budget=65536;
+            do{
+                h.Clear();code=0;
+                for(int i=0;;i++){
+                    var line=new StringBuilder();
+                    while(true){
+                        int c=input.ReadByte();
+                        if(c<0)throw new IOException("未收到完整响应");
+                        if(--budget<0)throw new IOException("响应头过长");
+                        if(c==10)break;if(c!=13)line.Append((char)c);
+                    }
+                    string s=line.ToString();
+                    if(i==0){
+                        var m=Regex.Match(s,@"^HTTP/\S+ (\d{3})");
+                        if(!m.Success)throw new IOException("响应无效");
+                        code=int.Parse(m.Groups[1].Value);continue;
+                    }
+                    if(s=="")break;
+                    int k=s.IndexOf(':');if(k>0)h[s.Substring(0,k)]=s.Substring(k+1).Trim();
+                }
+            }while(code>=100&&code<200);
+            return h;
+        }
+        public class Restart:Exception{}
+        static readonly Stopwatch watch=Stopwatch.StartNew();
+        static readonly object gate=new object();
+        static double globalNext;
+        public static volatile int Global;
+        double next;
+        int Grant(CancellationToken token){
+            for(;;){
+                token.ThrowIfCancellationRequested();
+                lock(gate){
+                    double now=watch.Elapsed.TotalMilliseconds;
+                    int all=Global,own=Limit;
+                    if((all==0||globalNext<=now)&&(own==0||next<=now)){
+                        int n=32768;
+                        if(all>0)n=Math.Min(n,Math.Max(64,all*64));
+                        if(own>0)n=Math.Min(n,Math.Max(64,own*64));
+                        if(all>0)globalNext=now+n*1000.0/(1024.0*all);
+                        if(own>0)next=now+n*1000.0/(1024.0*own);
+                        return n;
                     }
                 }
-                throw new IOException("重定向次数过多。");
-            }finally{if(temp!=null&&File.Exists(temp))File.Delete(temp);}
+                token.WaitHandle.WaitOne(5);
+            }
+        }
+        public void Run(CancellationToken token){
+            Uri url=Validate(Url,Mode);
+            long offset=Done;
+            if(offset>0&&(!File.Exists(Part)||new FileInfo(Part).Length!=offset||
+                !Regex.IsMatch(Tag??"","^\"[!#-~]*\"$")))throw new Restart();
+            for(int hop=0;hop<=8;hop++){
+                token.ThrowIfCancellationRequested();CheckHost(url,Mode);
+                string args="--disable --globoff --noproxy \"*\" --proto =http,https --connect-timeout 12 --speed-limit 1 --speed-time 45 --silent --verbose --include --no-buffer "+
+                    (Mode==1?"-4 ":Mode==2?"-6 ":"")+"--write-out \"%{stderr}\\nREMOTE=%{remote_ip}\\n\" --config -";
+                var psi=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"curl.exe"),args){
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                    WorkingDirectory=Environment.SystemDirectory};
+                using(var p=new Process{StartInfo=psi}){
+                    int family=Mode;
+                    p.ErrorDataReceived+=(s,e)=>{
+                        string line=e.Data??"";
+                        if(line.StartsWith("* Connected to ")||line.StartsWith("REMOTE=")){
+                            IPAddress ip;
+                            string addr=line.StartsWith("REMOTE=")?line.Substring(7):Regex.Match(line,@"\(([\da-fA-F.:]+)\)").Groups[1].Value;
+                            if(IPAddress.TryParse(addr,out ip))Interlocked.Exchange(ref family,CheckIP(ip,0)=="IPv6"?2:1);
+                        }
+                    };
+                    p.Start();p.BeginErrorReadLine();
+                    Action kill=()=>{try{if(!p.HasExited)p.Kill();}catch{}};
+                    using(token.Register(kill)){
+                        try{
+                            string encoded=url.GetComponents(UriComponents.HttpRequestUrl,UriFormat.UriEscaped);
+                            string config="url = \""+encoded.Replace("\\","\\\\").Replace("\"","\\\"")+"\"\n";
+                            if(offset>0&&FinalUrl==encoded)config+="range = \""+offset+"-\"\nheader = \"If-Range: "+Tag.Replace("\\","\\\\").Replace("\"","\\\"")+"\"\n";
+                            byte[] bytes=Encoding.UTF8.GetBytes(config);
+                            p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);p.StandardInput.Close();
+                            var input=new BufferedStream(p.StandardOutput.BaseStream,32768);
+                            int code;var h=Header(input,out code);
+                            string loc,tag,range,len,disposition;
+                            if(code>=300&&code<400&&h.TryGetValue("Location",out loc)){
+                                var dest=new Uri(url,loc);
+                                if(url.Scheme=="https"&&dest.Scheme!="https")throw new IOException("拒绝降级跳转");
+                                url=dest;continue;
+                            }
+                            if(code==416&&offset>0)throw new Restart();
+                            if(code!=200&&code!=206)throw new IOException("HTTP "+code);
+                            h.TryGetValue("ETag",out tag);h.TryGetValue("Content-Range",out range);
+                            h.TryGetValue("Content-Disposition",out disposition);
+                            long size=-1;
+                            if(h.TryGetValue("Content-Length",out len)&&(!long.TryParse(len,out size)||size<0))throw new IOException("长度无效");
+                            if(offset>0){
+                                var m=Regex.Match(range??"",@"^bytes (\d+)-(\d+)/(\d+)$");
+                                long end;
+                                if(code!=206||tag!=Tag||encoded!=FinalUrl||!m.Success||long.Parse(m.Groups[1].Value)!=offset||
+                                    !long.TryParse(m.Groups[3].Value,out end)||end<=offset||long.Parse(m.Groups[2].Value)!=end-1||
+                                    (Total>=0&&end!=Total)||(size>=0&&size!=end-offset))throw new Restart();
+                                Total=end;
+                            }else{
+                                if(code!=200)throw new IOException("意外的部分响应");
+                                Name=FileTitle(url,disposition);Total=size;Tag=tag;FinalUrl=encoded;
+                            }
+                            long before4=V4,before6=V6;
+                            using(var file=new FileStream(Part,offset==0?FileMode.CreateNew:FileMode.Open,FileAccess.Write,FileShare.Read)){
+                                if(file.Length!=offset)throw new Restart();
+                                file.Position=offset;
+                                byte[] data=new byte[32768];
+                                while(true){
+                                    int n=input.Read(data,0,Grant(token));if(n==0)break;
+                                    token.ThrowIfCancellationRequested();
+                                    file.Write(data,0,n);Done+=n;
+                                    if(family==2)V6+=n;else if(family==1)V4+=n;
+                                }
+                            }
+                            p.WaitForExit();token.ThrowIfCancellationRequested();
+                            if(p.ExitCode!=0||Total>=0&&Done!=Total)throw new IOException("传输中断");
+                            if(family==0||Mode!=0&&family!=Mode)throw new IOException("地址类型异常");
+                            V4=before4+(family==1?Done-offset:0);V6=before6+(family==2?Done-offset:0);
+                            Total=Done;MarkDownload(Part);
+                            for(int i=0;;i++){
+                                string name=i==0?Name:Path.GetFileNameWithoutExtension(Name)+" ("+i+")"+Path.GetExtension(Name);
+                                string path=Path.Combine(Folder,name);
+                                try{File.Move(Part,path);Name=name;return;}
+                                catch(IOException){if(i>=9999||!File.Exists(path)&&!Directory.Exists(path))throw;}
+                            }
+                        }finally{kill();p.WaitForExit();}
+                    }
+                }
+            }
+            throw new IOException("跳转次数过多");
         }
     }
-    void Download(){
-        using(var f=Popup("文件下载",602,390))
-        using(var timer=new System.Windows.Forms.Timer{Interval=350}){
-            Txt(f,"下载链接",24,14,420,32,heavy,ink);
-            var url=new TextBox{Font=normal};url.Tag="粘贴 HTTP 或 HTTPS 下载链接";url.SetBounds(24,47,553,34);f.Controls.Add(url);
-            Txt(f,"保存到",24,89,390,32,heavy,ink);
-            var path=new TextBox{Font=normal,ReadOnly=true,BackColor=Color.White};path.Tag="选择文件保存位置";path.SetBounds(24,123,438,32);f.Controls.Add(path);
-            var browse=Btn(f,"浏览…",473,123,104,()=>{
-                using(var d=new SaveFileDialog{Filter="所有文件|*.*",OverwritePrompt=false,RestoreDirectory=true}){
-                    Uri link;
-                    if(Uri.TryCreate(url.Text.Trim(),UriKind.Absolute,out link)&&!link.IsFile){
-                        string name=Uri.UnescapeDataString(link.AbsolutePath.Split('/')[link.AbsolutePath.Split('/').Length-1]);
-                        if(name.Length>0&&name.Length<180&&name.IndexOfAny(Path.GetInvalidFileNameChars())<0)d.FileName=name;
+
+    readonly List<DownloadJob> jobs=new List<DownloadJob>();
+    readonly System.Windows.Forms.Timer downloadTimer=new System.Windows.Forms.Timer{Interval=500};
+    readonly string historyPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"IPv6Tool","queue.dat");
+    int ticks;
+    int parallel=3,retries=3,days=30,defaultMode;
+    bool notify=true,resumeLogin,storeError;
+    string directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
+    Button downloadButton;
+    void ShowSpeed(bool active,long speed){
+        downloadButton.Text=active?"↓ "+Speed(speed):"文件下载";
+        downloadButton.AccessibleName=active?"文件下载，总速度 "+Speed(speed):"文件下载";
+        downloadButton.Font=active?small:normal;
+        downloadButton.ForeColor=active?Color.White:ink;
+        downloadButton.BackColor=active?green:Color.White;
+    }
+    NotifyIcon notifications;
+    DateTime sample=DateTime.UtcNow;
+    void SaveQueue(){
+        if(verify||storeError)return;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(historyPath));
+            byte[] bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(jobs));
+            File.WriteAllBytes(historyPath+".new",ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
+            if(File.Exists(historyPath))File.Replace(historyPath+".new",historyPath,null);
+            else File.Move(historyPath+".new",historyPath);
+        }catch{storeError=true;MessageBox.Show("无法保存下载记录。请检查本地目录权限及磁盘空间。");}
+    }
+    void InitDownloads(){
+        notifications=trayIcon;
+        directory=ReadSetting("Folder") as string??directory;
+        defaultMode=Option("DownloadMode",2);
+        parallel=Math.Max(1,(int)(ReadSetting("Parallel")??3));
+        retries=(int)(ReadSetting("Retries")??3);days=(int)(ReadSetting("Days")??30);
+        DownloadJob.Global=Option("Speed",1048576);
+        notify=Option("Silent",1)==0;resumeLogin=Option("Resume",1)==1;
+        try{
+            if(File.Exists(historyPath)){
+                var bytes=ProtectedData.Unprotect(File.ReadAllBytes(historyPath),null,DataProtectionScope.CurrentUser);
+                foreach(var j in new JavaScriptSerializer().Deserialize<List<DownloadJob>>(Encoding.UTF8.GetString(bytes))){
+                    if(j.Ended&&j.Finished<DateTime.UtcNow.AddDays(-days))continue;
+                    if(!j.Ended){
+                        if(File.Exists(j.Part))j.Done=new FileInfo(j.Part).Length;
+                        if(j.State=="下载中"||j.State=="排队中")j.State=resumeLogin?"排队中":"已暂停";
                     }
-                    if(d.ShowDialog(f)==DialogResult.OK){
-                        if(File.Exists(d.FileName)){MessageBox.Show(f,"文件已存在，请选择其他名称。");return;}
-                        path.Text=d.FileName;
+                    j.Last4=j.V4;j.Last6=j.V6;jobs.Add(j);
+                }
+            }
+        }catch{storeError=true;MessageBox.Show("下载记录读取失败。原记录已保留，本次新任务无法持久保存。");}
+        downloadTimer.Tick+=(s,e)=>Pump();downloadTimer.Start();
+    }
+    void StartJob(DownloadJob j){
+        j.Stop=new CancellationTokenSource();var token=j.Stop.Token;
+        j.State="下载中";j.Note="";
+        j.Work=Task.Run(()=>{
+            for(int attempt=0;;attempt++){
+                try{
+                    token.ThrowIfCancellationRequested();
+                    if(j.Done==0&&File.Exists(j.Part)&&new FileInfo(j.Part).Length==0)File.Delete(j.Part);
+                    j.Run(token);j.State="已完成";j.Finished=DateTime.UtcNow;j.Url=j.FinalUrl=j.Tag=null;return;
+                }catch(DownloadJob.Restart){j.State="需重下";return;}
+                catch(Exception ex){
+                    if(token.IsCancellationRequested){j.State="已暂停";return;}
+                    string reason=ex is IOException?ex.Message:"请检查链接或目录权限";
+                    if(attempt>=retries||!(reason=="传输中断"||reason=="未收到完整响应"||reason=="HTTP 503"||reason=="HTTP 502")){
+                        j.Note=reason;j.State="失败";return;
                     }
+                    j.Note="重试 "+(attempt+1);
+                    if(token.WaitHandle.WaitOne(1500*(attempt+1))){j.State="已暂停";return;}
+                    j.Note="";
                 }
-            });
-            Txt(f,"IP 版本",24,180,92,35,heavy,ink);
-            var family=new ComboBox{Font=normal,DropDownStyle=ComboBoxStyle.DropDownList};
-            family.Items.AddRange(new[]{modes[0],modes[1],modes[2]});family.SelectedIndex=0;
-            family.SetBounds(124,179,174,34);f.Controls.Add(family);
-            Txt(f,"仅对本次下载生效，不使用系统代理。",312,179,265,38,small,muted);
-            var bar=new ProgressBar{Minimum=0,Maximum=100};bar.SetBounds(24,241,553,10);f.Controls.Add(bar);
-            var info=Txt(f,"支持 HTTP / HTTPS 直链",24,262,553,38,small,muted);
-            CancellationTokenSource cancel=null;DownloadJob job=null;
-            var watch=new Stopwatch();long lastBytes=0,lastMs=0;
-            timer.Tick+=(s,e)=>{
-                long bytes=job.Length(),ms=watch.ElapsedMilliseconds;
-                long speed=Math.Max(0,bytes-lastBytes)*1000/Math.Max(1,ms-lastMs);
-                lastBytes=bytes;lastMs=ms;
-                int pct=job.percent;
-                if(pct>=0){bar.Style=ProgressBarStyle.Continuous;bar.Value=pct;}
-                info.Text=(pct<0?"":pct+"%    ·    ")+SizeText(bytes)+"    ·    "+SizeText(speed)+"/s    ·    "+(family.SelectedIndex==0?"自动":family.Text);
-            };
-            var close=Btn(f,"关闭",318,323,111,()=>{if(cancel!=null)cancel.Cancel();else f.Close();});
-            Button start=null;
-            start=Btn(f,"开始下载",441,323,136,async ()=>{
-                if(cancel!=null)return;
-                if(url.Text.Trim()==""||path.Text==""){info.Text="请填写下载链接并选择保存位置。";return;}
-                string source=url.Text.Trim(),target=path.Text;int mode=family.SelectedIndex;
-                cancel=new CancellationTokenSource();job=new DownloadJob();
-                close.Text="取消下载";start.Enabled=url.Enabled=browse.Enabled=family.Enabled=false;
-                bar.Value=0;bar.Style=ProgressBarStyle.Marquee;info.Text="正在连接…";lastBytes=lastMs=0;watch.Restart();timer.Start();
-                try{info.Text=await Task.Run(()=>job.Run(source,target,mode,cancel.Token));bar.Value=100;}
-                catch(Exception ex){bar.Value=0;info.Text=cancel.IsCancellationRequested?"已取消下载":ex.Message;}
-                finally{
-                    timer.Stop();bar.Style=ProgressBarStyle.Continuous;cancel.Dispose();cancel=null;
-                    close.Text="关闭";start.Enabled=url.Enabled=browse.Enabled=family.Enabled=true;
-                }
-            },true);
-            f.FormClosing+=(s,e)=>{if(cancel!=null){e.Cancel=true;cancel.Cancel();}};
-            f.CancelButton=close;ShowPopup(f,"download");
+            }
+        });
+    }
+    void Pump(){
+        var now=DateTime.UtcNow;double sec=Math.Max(.1,(now-sample).TotalSeconds);sample=now;
+        bool changed=false;
+        foreach(var j in jobs){
+            if(j.Work!=null&&j.Work.IsCompleted){
+                j.Work=null;j.Stop.Dispose();j.Stop=null;changed=true;
+                if(j.State=="需重下")j.Note="无法确认文件一致性，请选择是否重新下载";
+                if(j.Ended&&notify&&notifications!=null)notifications.ShowBalloonTip(2500,"下载完成",j.Name,ToolTipIcon.Info);
+            }
+            j.Rate4=Math.Max(0,(long)((j.V4-j.Last4)/sec));j.Rate6=Math.Max(0,(long)((j.V6-j.Last6)/sec));
+            j.Last4=j.V4;j.Last6=j.V6;
         }
+        int free=parallel-jobs.Count(j=>j.Work!=null);
+        foreach(var j in jobs.Where(x=>x.State=="排队中").Take(free)){StartJob(j);changed=true;}
+        int count=jobs.Count(j=>j.Active);
+        ShowSpeed(count>0,jobs.Sum(j=>j.Rate4+j.Rate6));
+        if(++ticks%120==0&&jobs.RemoveAll(j=>j.Ended&&j.Finished<DateTime.UtcNow.AddDays(-days))>0)changed=true;
+        if(changed||count>0&&ticks%10==0)SaveQueue();
+        RefreshDownloads();
+    }
+    void PauseAll(){
+        foreach(var j in jobs.Where(x=>x.Active)){
+            if(j.Work!=null)j.Stop.Cancel();else j.State="已暂停";
+        }
+    }
+    bool ExitDownloads(CloseReason reason){
+        if(jobs.Any(j=>j.Active)&&reason==CloseReason.UserClosing){
+            var answer=MessageBox.Show(this,"仍有任务正在下载。是否暂停并退出？\n选择“否”将继续在后台下载。","IPv6 工具",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
+            if(answer!=DialogResult.Yes){if(answer==DialogResult.No){Hide();if(manager!=null)manager.Hide();}return false;}
+        }
+        downloadTimer.Stop();PauseAll();
+        if(!Task.WaitAll(jobs.Where(x=>x.Work!=null).Select(x=>x.Work).ToArray(),4000)&&reason==CloseReason.UserClosing){downloadTimer.Start();MessageBox.Show("正在停止下载，请稍后再退出。");return false;}
+        SaveQueue();if(manager!=null)manager.Dispose();return true;
     }
 }

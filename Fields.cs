@@ -149,7 +149,7 @@ partial class DesktopApp{
         }
         protected override void Dispose(bool disposing){base.Dispose(disposing);if(disposing){if(choices!=null)choices.Dispose();face.Dispose();}}
     }
-    static void StyleDialog(Form form){
+    static void StyleDialog(Control form){
         form.SuspendLayout();
         foreach(var c in form.Controls.Cast<Control>().ToArray()){
             if(c is TextBox||c is ComboBox){
@@ -160,7 +160,7 @@ partial class DesktopApp{
                     box.HandleCreated+=cue;if(box.IsHandleCreated)cue(null,EventArgs.Empty);
                 }
             }
-            if(c is Button){
+            if(c is Button && !Object.Equals(c.Tag,"settingsTab")){
                 var button=(Button)c;
                 bool main=button.BackColor==green;
                 button.FlatAppearance.BorderSize=0;

@@ -147,15 +147,20 @@ partial class DesktopApp{
         if(child){r.DefaultCellStyle.BackColor=paper;r.Height=Px(49);r.Cells[0].Style.Font=small;r.Cells[0].Style.Padding=new Padding(Px(53),0,0,0);}
         if(parent){r.Cells[0].ToolTipText="左键展开或收起，右键选择整组";r.Cells[0].Style.Padding=new Padding(Px(44),0,0,0);r.Cells[0].Style.Font=heavy;}
         r.Cells[1].ToolTipText="点击选中，再使用上方按钮";r.Cells[7].ToolTipText="移出列表";r.Cells[7].Style.ForeColor=muted;r.Cells[1].Style.Font=heavy;r.Cells[1].Style.ForeColor=Color.Black;r.Cells[1].Style.SelectionForeColor=Color.Black;
-        foreach(int col in new[]{3,5})r.Cells[col].Style.ForeColor=green;
+        foreach(int col in new[]{2,3,4,5}){
+            var style=r.Cells[col].Style;style.ForeColor=style.SelectionForeColor=Color.Black;
+        }
     }
     void Refill(){
         int top=grid.FirstDisplayedScrollingRowIndex;grid.Rows.Clear();
-        foreach(var g in entries.GroupBy(GroupOf,StringComparer.OrdinalIgnoreCase)){
-            var a=g.OrderBy(x=>x.path).ToArray();Render(a,g.Key,false);
-            if(IsGroup(g.Key,a.Length)&&open.Contains(g.Key))foreach(var x in a)Render(new[]{x},g.Key,true);
+        var groups=entries.ToLookup(GroupOf,StringComparer.OrdinalIgnoreCase);
+        SyncOrder(topOrder,groups.Select(g=>g.Key).Concat(folders.Keys).ToArray());
+        SyncOrder(childOrder,entries.Select(x=>x.path).OrderBy(p=>p).ToArray());
+        var rank=childOrder.Select((path,i)=>new{path,i}).ToDictionary(x=>x.path,x=>x.i,StringComparer.OrdinalIgnoreCase);
+        foreach(var key in topOrder){
+            var a=groups[key].OrderBy(x=>rank[x.path]).ToArray();Render(a,key,false);
+            if(IsGroup(key,a.Length)&&open.Contains(key))foreach(var x in a)Render(new[]{x},key,true);
         }
-        foreach(var key in folders.Keys.Where(k=>!entries.Any(x=>String.Equals(GroupOf(x),k,StringComparison.OrdinalIgnoreCase))))Render(new Entry[0],key,false);
         if(top>0&&grid.Rows.Count>0)grid.FirstDisplayedScrollingRowIndex=Math.Min(top,grid.Rows.Count-1);
         empty.Visible=grid.Rows.Count==0;grid.ClearSelection();DrawModes();Selection();Map();
     }
@@ -171,6 +176,7 @@ partial class DesktopApp{
             cell.ToolTipText=smart?"近 15 秒实际收发占比（不代表硬性限制）"+(u+v>0?" IPv6 "+(100.0*v/(u+v)).ToString("F1")+"%":"")+"\n"+String.Join("\n",a.Select(x=>Path.GetFileName(x.path)+" "+x.rules)):"点击选中，再使用上方按钮";
             }
     }
+    static readonly Color speedBackground=Color.FromArgb(146,232,183);
     void Stats(double sec,bool ok){
         long total4=0,total6=0;var cache=new Dictionary<Entry,long[]>();var peers=new Dictionary<Entry,IPAddress[]>();
         long since=Meter.Clock.ElapsedMilliseconds-30000;
@@ -182,6 +188,11 @@ partial class DesktopApp{
         DrawModes();if(ok)foreach(DataGridViewRow r in grid.Rows){
             var a=((Line)r.Tag).set;var totals=Enumerable.Range(0,4).Select(i=>a.Sum(x=>cache[x][i])).ToArray();
             string[] vals={SizeText((long)(totals[0]/sec))+"/s",SizeText((long)(totals[1]/sec))+"/s",SizeText(totals[2]),SizeText(totals[3]),a.SelectMany(x=>peers[x]).Distinct().Count().ToString()};
+            for(int col=2;col<=3;col++){
+                var style=r.Cells[col].Style;
+                var color=totals[col-2]>0?speedBackground:Color.Empty;
+                if(style.BackColor!=color)style.BackColor=style.SelectionBackColor=color;
+            }
             for(int j=0;j<5;j++)if(Convert.ToString(r.Cells[j+2].Value)!=vals[j])r.Cells[j+2].Value=vals[j];
         }
         summary.Text=entries.Select(GroupOf).Distinct(StringComparer.OrdinalIgnoreCase).Count()+" 个应用   ·   "+entries.Count+" 个程序     "+(ok?"本次收发    IPv4  "+SizeText(total4)+"     IPv6  "+SizeText(total6):"");
@@ -213,7 +224,7 @@ partial class DesktopApp{
     }
     static readonly string pickerTestName="picker-"+Guid.NewGuid().ToString("N")+".tsv";
     static string pickerFile{get{return Path.Combine(verify?Path.GetTempPath():Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AppIPv6"),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"IPv6Tool"),
         verify?pickerTestName:"picker-v1.tsv");}}
     static Dictionary<string,string> ReadPicker(){
         var data=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -416,6 +427,15 @@ partial class DesktopApp{
         if(chosen.Count!=1||!chosen.Contains(outside))throw new Exception("hidden selection");
         foreach(var path in hoyo)Add(path);Refill();
         var line=grid.Rows.Cast<DataGridViewRow>().Select(r=>(Line)r.Tag).First(r=>r.parent);
+        var first=(Line)grid.Rows[0].Tag;
+        Reorder(line,first,false);
+        var sortRecord=Records();topOrder.Clear();ParseLayout(sortRecord);Refill();
+        if(((Line)grid.Rows[0].Tag).key!=line.key)throw new Exception("order restore");
+        ToggleGroup(line);
+        var child1=(Line)grid.Rows[1].Tag;var child2=(Line)grid.Rows[2].Tag;
+        Reorder(child2,child1,false);
+        if(((Line)grid.Rows[1].Tag).set[0]!=child2.set[0])throw new Exception("child order");
+        Reorder(child1,child2,false);ToggleGroup(line);Reorder(first,line,false);
         var member=line.set[0];MoveItems(new[]{member},"-");
         if(GroupOf(member)==line.key)throw new Exception("detach");
         folders["test"]=new Folder("测试","2");MoveItems(new[]{member},"test");desired[member.path]=3;
@@ -437,6 +457,14 @@ partial class DesktopApp{
         foreach(var x in line.set)x.c.peers[IPAddress.Parse("192.0.2.1")]=Meter.Clock.ElapsedMilliseconds;
         Stats(1,true);
         var row=grid.Rows.Cast<DataGridViewRow>().First(r=>((Line)r.Tag).parent);
+        if(row.Cells[2].InheritedStyle.BackColor!=speedBackground||row.Cells[2].InheritedStyle.ForeColor!=Color.Black||row.Cells[3].Style.BackColor!=Color.Empty||row.Cells[3].Style.ForeColor!=Color.Black||row.Cells[5].Style.ForeColor!=Color.Black)throw new Exception("v4 speed");
+        line.set[0].c.v6=200;Stats(1,true);
+        if(row.Cells[2].Style.ForeColor!=Color.Black||row.Cells[3].InheritedStyle.BackColor!=speedBackground||row.Cells[3].InheritedStyle.SelectionBackColor!=speedBackground||row.Cells[3].InheritedStyle.ForeColor!=Color.Black||row.Cells[2].InheritedStyle.BackColor!=row.DefaultCellStyle.BackColor)throw new Exception("v6 speed");
+        using(var shot=new Bitmap(grid.Width,grid.Height)){
+            grid.DrawToBitmap(shot,grid.ClientRectangle);
+            using(var crop=shot.Clone(new Rectangle(0,0,grid.Width,Math.Min(grid.Height,Px(210))),shot.PixelFormat))crop.Save("speed-cells-test.png");
+        }
+        line.set[0].c.v6=0;line.set[0].b=0;
         if((string)row.Cells[4].Value!="500 B"||(string)row.Cells[6].Value!="1")throw new Exception("totals");
         foreach(var x in line.set){x.c.v4=0;x.a=0;x.c.peers.Clear();}
         Refill();Tick();foreach(var z in line.set){z.mode=3;z.six=500;}DrawModes();
@@ -541,6 +569,6 @@ partial class DesktopApp{
         if(Visible||closed)throw new Exception("hide to tray");
         RestoreWindow();if(!Visible)throw new Exception("tray restore");
         exiting=true;
-        File.WriteAllText("group-test.txt", "picker cache and merge, tray, labels, force, retry thresholds, busy retry, backoff, shared IPv6, TCP/UDP, fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
+        File.WriteAllText("group-test.txt", "row sorting, speed colors, picker cache and merge, tray, labels, force, retry thresholds, busy retry, backoff, shared IPv6, TCP/UDP, fields, dropdowns, arrow keys, settings UI, download UI, picker icons, group toggle, cancel removal, black modes, partial highlight, mixed batch removal, three menus, deselect group, outside click, wheel, drop targets, lights, row selection, smart CDN, one byte, cache, persisted groups, login protection, shared IP, cooldown, network change, picker OK, admin batch "+admin+"; "+all.Count+" files, "+Match(all,"").Count+" groups; "+hoyo.Length+" HYP components; PASS");Close();
     }
 }

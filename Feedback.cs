@@ -73,6 +73,37 @@ partial class DesktopApp {
         if(line.key==source.key||(!line.parent&&!line.child))return null;
         row=hit.RowIndex;return line.key;
     }
+    int markerEdge;
+    string DragTarget(Line source,Point screen,Button detach,out int row,out int edge){
+        edge=0;
+        string fallback=DropKey(source,screen,detach,out row);
+        if(fallback=="-")return fallback;
+        var p=grid.PointToClient(screen);
+        var hit=grid.HitTest(p.X,p.Y);
+        if(hit.RowIndex<0){
+            if(!source.child&&hit.Type==DataGridViewHitTestType.None&&grid.ClientRectangle.Contains(p)&&p.Y>grid.ColumnHeadersHeight&&grid.Rows.Count>0){
+                row=grid.Rows.Count-1;edge=1;return "";
+            }
+            return null;
+        }
+        int index=hit.RowIndex;
+        var target=(Line)grid.Rows[index].Tag;
+        var bounds=grid.GetRowDisplayRectangle(index,false);
+        int y=p.Y-bounds.Top;
+        if(source.child){
+            if(!target.child||target.key!=source.key)return fallback;
+            if(target.set[0]==source.set[0])return null;
+        }else{
+            if(source.key==target.key)return null;
+            if(!source.parent&&(target.parent||target.child)&&y>=bounds.Height/4&&y<bounds.Height*3/4)return fallback;
+        }
+        edge=y<bounds.Height/2?-1:1;
+        if(!source.child){
+            while(edge<0&&index>0&&((Line)grid.Rows[index].Tag).child)index--;
+            while(edge>0&&index+1<grid.Rows.Count&&((Line)grid.Rows[index+1].Tag).child)index++;
+        }
+        row=index;return "";
+    }
     sealed class DragInput:IMessageFilter {
         public Action<int> wheel;
         public Action<bool> finish;
@@ -100,6 +131,11 @@ partial class DesktopApp {
         grid.RowPostPaint+=(s,e)=>{
             if(e.RowIndex!=marked)return;
             var r=e.RowBounds;r.Width-=2;r.Height-=2;
+            if(markerEdge!=0){
+                int y=markerEdge<0?r.Top+1:r.Bottom-1;
+                using(var pen=new Pen(green,Px(3)))e.Graphics.DrawLine(pen,r.Left+Px(5),y,r.Right-Px(5),y);
+                return;
+            }
             using(var brush=new SolidBrush(Color.FromArgb(41,0,177,135)))e.Graphics.FillRectangle(brush,r);
             using(var pen=new Pen(green,Px(2)))e.Graphics.DrawRectangle(pen,r);
         };
@@ -108,7 +144,7 @@ partial class DesktopApp {
             var hit=grid.HitTest(e.X,e.Y);active=null;
             if(e.Button!=MouseButtons.Left||hit.RowIndex<0||hit.ColumnIndex!=0)return;
             var line=(Line)grid.Rows[hit.RowIndex].Tag;
-            if(!line.parent){active=line;start=e.Location;}
+            active=line;start=e.Location;
         };
         var pulse=new System.Windows.Forms.Timer{Interval=16};
         Ghost ghost=null;Line moving=null;Label hint=null;
@@ -129,11 +165,11 @@ partial class DesktopApp {
             var bounds=Screen.FromPoint(p).WorkingArea;
             ghost.Location=new Point(p.X+ghost.Width+Px(20)>bounds.Right?p.X-ghost.Width-Px(16):p.X+Px(16),p.Y+ghost.Height+Px(20)>bounds.Bottom?p.Y-ghost.Height-Px(16):p.Y+Px(16));
             ghost.Opacity=Math.Min(.97,ghost.Opacity+.06);
-            int row;string key=DropKey(item,p,detach,out row);
-            if(row!=marked){marked=row;grid.Invalidate();}
+            int row,edge;string key=DragTarget(item,p,detach,out row,out edge);
+            if(row!=marked||edge!=markerEdge){marked=row;markerEdge=edge;grid.Invalidate();}
             detach.BackColor=key=="-"?green:Color.White;detach.ForeColor=key=="-"?Color.White:ink;
             ghost.BackColor=key==null?ink:green;
-            hint.Text=key==null?"拖到分组上方  ·  Esc 取消":key=="-"?"松手移出分组":"松手加入  ·  "+Title(key);
+            hint.Text=edge!=0?"松手调整顺序":key==null?"上下拖动排序  ·  Esc 取消":key=="-"?"松手移出分组":"松手加入  ·  "+Title(key);
         };
 
         input.wheel=delta=>{ScrollDrag(delta);frame();};
@@ -141,10 +177,11 @@ partial class DesktopApp {
             if(moving==null)return;
             var item=moving;moving=null;
             Application.RemoveMessageFilter(input);pulse.Stop();
-            int row;string target=commit?DropKey(item,Control.MousePosition,detach,out row):null;
+            int row=-1,edge=0;string target=commit?DragTarget(item,Control.MousePosition,detach,out row,out edge):null;
+            Line anchor=edge==0?null:(Line)grid.Rows[row].Tag;markerEdge=0;
             detach.Visible=false;ghost.Hide();ghost.Dispose();ghost=null;marked=-1;
             grid.Capture=false;grid.Invalidate();detach.BackColor=Color.White;detach.ForeColor=ink;
-            if(target!=null&&!closed)BeginInvoke(new Action(()=>{if(!closed)MoveItems(item.set,target);}));
+            if(target!=null&&!closed)BeginInvoke(new Action(()=>{if(closed)return;if(anchor!=null)Reorder(item,anchor,edge>0);else MoveItems(item.set,target);}));
         };
         pulse.Tick+=(o,a)=>{
             if(!grid.Capture)input.finish(false);
@@ -157,7 +194,7 @@ partial class DesktopApp {
             if(active==null||e.Button!=MouseButtons.Left||dragged||Math.Abs(e.X-start.X)+Math.Abs(e.Y-start.Y)<Px(6))return;
             dragged=true;moving=active;active=null;wheelRemainder=edgeTicks=0;
             ghost=new Ghost{ClientSize=new Size(Px(280),Px(66))};
-            var title=Txt(ghost,Path.GetFileName(moving.set[0].path),Px(14),Px(4),Px(252),Px(30),heavy,Color.White);
+            var title=Txt(ghost,moving.parent?Title(moving.key):DisplayName(moving.set[0],moving.child),Px(14),Px(4),Px(252),Px(30),heavy,Color.White);
             hint=Txt(ghost,"",Px(14),Px(32),Px(252),Px(28),small,Color.White);
             title.BackColor=hint.BackColor=Color.Transparent;
             detach.Visible=moving.child;frame();ghost.Show(this);grid.Capture=true;

@@ -36,6 +36,25 @@ partial class DesktopApp {
         Folder value;
         return labels.TryGetValue(x.path,out value)&&value.name!=""?value.name:child?Path.GetFileName(x.path):x.title;
     }
+    readonly List<string> topOrder=new List<string>(),childOrder=new List<string>();
+    static void SyncOrder(List<string> order,IEnumerable<string> items){
+        var live=new HashSet<string>(items,StringComparer.OrdinalIgnoreCase);
+        order.RemoveAll(key=>!live.Remove(key));
+        foreach(var key in items)if(live.Remove(key))order.Add(key);
+    }
+    void Reorder(Line source,Line target,bool after){
+        if(source==null||target==null)return;
+        bool child=source.child;
+        if(child&&(!target.child||source.key!=target.key))return;
+        var order=child?childOrder:topOrder;
+        string from=child?source.set[0].path:source.key,to=child?target.set[0].path:target.key;
+        int i=order.FindIndex(k=>String.Equals(k,from,StringComparison.OrdinalIgnoreCase));
+        int dest=order.FindIndex(k=>String.Equals(k,to,StringComparison.OrdinalIgnoreCase));
+        if(i<0||dest<0||i==dest)return;
+        order.RemoveAt(i);if(i<dest)dest--;
+        order.Insert(dest+(after?1:0),from);
+        Refill();Persist();
+    }
     string[] Records(){
         var lines=folders.Select(p=>"G\t"+p.Key+"\t"+p.Value.name+"\t"+p.Value.art).ToList();
         foreach(var x in entries){
@@ -44,15 +63,17 @@ partial class DesktopApp {
             string k;int m;desired.TryGetValue(x.path,out m);
             lines.Add("P\t"+x.path+"\t"+m+"\t"+(owner.TryGetValue(x.path,out k)?k:""));
         }
+        lines.AddRange(topOrder.Select(k=>"O\t"+k+"\t0\t0"));
+        lines.AddRange(childOrder.Select(k=>"C\t"+k+"\t0\t0"));
         return lines.ToArray();
     }
     void Persist(){
         if(!verify&&!closed)Registry.SetValue(Settings,"Layout2",Records(),RegistryValueKind.MultiString);
     }
-    void ParseLayout(string[] lines){
+    void ParseLayout(string[] lines){topOrder.Clear();childOrder.Clear();
         foreach(var raw in lines){
             var p=raw.Split('\t');if(p.Length!=4)continue;
-            if(p[0]=="A"){
+            if(p[0]=="O")topOrder.Add(p[1]);if(p[0]=="C")childOrder.Add(p[1]);if(p[0]=="A"){
                 ForgetLabel(p[1]);
                 try{labels[p[1]]=new Folder(p[2],p[3]);}catch{labels[p[1]]=new Folder(p[2],"0");}
             }

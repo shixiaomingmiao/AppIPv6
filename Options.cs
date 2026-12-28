@@ -45,7 +45,7 @@ partial class DesktopApp{
         Show();if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
         Activate();BringToFront();
     }
-    void InitTray(){
+    NotifyIcon trayIcon; void InitTray(){
         background=Option("Background",1)==1;
         var menu=new ContextMenuStrip{Font=normal,Renderer=new MenuSkin(),ShowImageMargin=false,ShowCheckMargin=false};
         menu.Items.Add("打开主窗口",null,(s,e)=>RestoreWindow());
@@ -64,7 +64,7 @@ partial class DesktopApp{
             menu.Close();
         }
         menu.Opening+=(s,e)=>settings.Enabled=quit.Enabled=Enabled;
-        var tray=new NotifyIcon{Icon=Icon,Text=Text+(admin?" · 管理员":" · 预览"),ContextMenuStrip=menu,Visible=true};
+        var tray=trayIcon=new NotifyIcon{Icon=Icon,Text=Text+(admin?" · 管理员":" · 预览"),ContextMenuStrip=menu,Visible=true};
         tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreWindow();};
         FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();menu.Dispose();};
     }
@@ -76,8 +76,17 @@ partial class DesktopApp{
         }
         return p;
     }
-    void Preferences(){
-        using(var f=Popup("设置",540,579)){
+    void Preferences(){PreferencesPage(0,this);}
+    void PreferencesPage(int initial,Form owner){
+        using(var f=Popup("设置",620,516)){
+            var pages=new Panel[3];
+            Action<int,int> collect=(index,offset)=>{
+                var panel=pages[index]=new Panel{BackColor=paper};
+                panel.SetBounds(0,65,620,380);
+                foreach(Control c in f.Controls.Cast<Control>().ToArray()){
+                    c.Top+=offset;panel.Controls.Add(c);
+                }
+            };
             Txt(f,"启动",24,13,360,32,heavy,ink);
             var login=new CheckBox{Text="开机自启动",ForeColor=ink};
             login.SetBounds(25,51,410,30);f.Controls.Add(login);
@@ -102,6 +111,7 @@ partial class DesktopApp{
                 r.ForeColor=green;r.BackColor=Color.White;f.Controls.Add(r);
             }
             hide.Checked=background;exit.Checked=!background;
+            collect(0,10);
             var p=LoadPolicy();
             var retry=new CheckBox{Text="智能模式 · IPv4 下载期间重试 IPv6",Checked=p.retry,ForeColor=ink};
             var force=new CheckBox{Text="智能模式 · 下载强制使用 IPv6",Checked=p.force,ForeColor=ink};
@@ -123,8 +133,26 @@ partial class DesktopApp{
             retry.CheckedChanged+=(s,e)=>sync();force.CheckedChanged+=(s,e)=>sync();sync();
             Txt(f,"速度和流量留空表示不限制该项，两个秒数必填。",24,460,495,24,small,muted);
             Txt(f,"强制模式会阻断命中节点的 IPv4，可能中断下载或同节点登录。",24,484,495,24,small,muted);
-            f.CancelButton=Btn(f,"取消",269,516,112,()=>f.Close());
-            f.AcceptButton=Btn(f,"保存",393,516,120,()=>{
+            collect(1,-278);
+            var prepareDownload=DownloadFields(f);
+            collect(2,0);
+            var tabs=new Button[3];
+            Action<int> select=i=>{
+                for(int k=0;k<3;k++){
+                    pages[k].Visible=k==i;
+                    tabs[k].BackColor=k==i?green:Color.White;
+                    tabs[k].ForeColor=k==i?Color.White:ink;
+                }
+            };
+            for(int i=0;i<3;i++){
+                int k=i;
+                f.Controls.Add(pages[i]);
+                tabs[i]=Btn(f,new[]{"常规","智能切换","文件下载"}[i],24+i*122,17,118,()=>select(k));
+                tabs[i].Tag="settingsTab";
+            }
+            select(initial);
+            f.CancelButton=Btn(f,"取消",350,454,112,()=>f.Close());
+            f.AcceptButton=Btn(f,"保存",476,454,120,()=>{
                 try{
                     for(int i=0;i<5;i++){
                         int v;
@@ -132,10 +160,12 @@ partial class DesktopApp{
                         if(!fields[i].Enabled)continue;
                         if(!int.TryParse(fields[i].Text,out v)||v<p.min[i]||v>p.max[i]){
                             MessageBox.Show(f,"请输入 "+p.min[i]+" 到 "+p.max[i]+" 之间的整数。","参数范围");
-                            fields[i].Focus();fields[i].SelectAll();return;
+                            select(1);fields[i].Focus();fields[i].SelectAll();return;
                         }
                         p.values[i]=v;
                     }
+                    Action saveDownload;
+                    try{saveDownload=prepareDownload();}catch{select(2);throw;}
                     using(var run=Registry.CurrentUser.CreateSubKey(LoginKey)){
                         string current=run.GetValue(LoginName) as string;
                         if(login.Checked){
@@ -150,6 +180,7 @@ partial class DesktopApp{
                     Registry.SetValue(Settings,"SmartRetry",retry.Checked?1:0);
                     Registry.SetValue(Settings,"SmartForce",force.Checked?1:0);
                     for(int i=0;i<5;i++)Registry.SetValue(Settings,p.keys[i],p.values[i]);
+                    saveDownload();
                     background=hide.Checked;
                     var next=LoadPolicy();
                     if(!Preference.policy.Same(next)){
@@ -159,16 +190,27 @@ partial class DesktopApp{
                     f.Close();
                 }catch(Exception ex){MessageBox.Show(f,ex.Message,"保存失败");}
             },true);
-            ShowPopup(f,"settings");
+            f.Scale(new SizeF(scale,scale));StyleDialog(f);
+            foreach(var page in pages)StyleDialog(page);
+            if(verify)f.Shown+=(s,e)=>f.BeginInvoke(new Action(()=>{
+                for(int i=0;i<3;i++){
+                    select(i);f.Refresh();
+                    string id=new[]{"settings","smart-settings","download-settings"}[i];
+                    using(var bmp=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bmp,new Rectangle(Point.Empty,f.Size));bmp.Save(id+"-test.png");}
+                    foreach(var frame in pages[i].Controls.OfType<FieldFrame>())frame.VerifyChoice(id);
+                }
+                f.Close();
+            }));
+            f.ShowDialog(owner);
         }
     }
-    void ShowPopup(Form f,string id){
+    void ShowPopup(Form f,string id,Form owner=null){
         f.Scale(new SizeF(scale,scale));StyleDialog(f);
         if(verify)f.Shown+=(s,e)=>f.BeginInvoke(new Action(()=>{
             using(var bmp=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bmp,new Rectangle(Point.Empty,f.Size));bmp.Save(id+"-test.png");}
             foreach(var frame in f.Controls.OfType<FieldFrame>())frame.VerifyChoice(id);
             f.Close();
         }));
-        f.ShowDialog(this);
+        f.ShowDialog(owner??this);
     }
 }
