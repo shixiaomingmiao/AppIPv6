@@ -45,6 +45,12 @@ partial class DesktopApp{
     static string Amount(long size){return size<0?"未知":SizeText(size);}
     static string Speed(long n){return SizeText(n)+"/s";}
     static string FolderText(string path){return path.TrimEnd('\\','/')+"\\";}
+    public static string RemainingTime(long seconds){
+        if(seconds<60)return seconds+" 秒";
+        if(seconds<3600)return seconds/60+" 分"+(seconds%60==0?"":" "+seconds%60+" 秒");
+        if(seconds<86400)return seconds/3600+" 小时"+(seconds/60%60==0?"":" "+seconds/60%60+" 分");
+        return seconds/86400+" 天"+(seconds/3600%24==0?"":" "+seconds/3600%24+" 小时");
+    }
     static string ProgressText(long done,long size){
         return Amount(done)+" / "+Amount(size)+(size<=0?"":"   "+Math.Min(100,100.0*done/size).ToString("0.0")+"%");
     }
@@ -86,7 +92,7 @@ partial class DesktopApp{
         Action<string,int,int,int,Font,Color> draw=(str,x,y,width,font,color)=>TextRenderer.DrawText(g,str,font,
             new Rectangle(r.Left+Px(x),r.Top+Px(y),Px(width),Px(24)),color,TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter);
         g.DrawIcon(SystemIcons.Application,new Rectangle(r.Left+Px(18),r.Top+Px(12),Px(16),Px(16)));
-        draw(j.Name,40,8,w-490,heavy,ink);
+        draw(j.Name,40,8,w-520,heavy,ink);
         draw(modes[j.Mode]+(j.Limit>0?" · "+Speed(j.Limit*1024L):""),w-297,8,191,small,muted);
         draw(j.State,w-100,8,96,heavy,j.State=="失败"||j.State=="需重下"?Color.Firebrick:green);
         draw(ProgressText(j.Done,j.Total),16,35,w-472,small,ink);
@@ -97,8 +103,8 @@ partial class DesktopApp{
         bar.Width=(int)(bar.Width*(j.Ended?1:j.Total<=0?0:Math.Min(1,(double)j.Done/j.Total)));
         using(var b=new SolidBrush(green))g.FillRectangle(b,bar);
         draw(j.Note==""?FolderText(j.Folder):j.Note,16,83,w-415,small,j.Note==""?muted:Color.Firebrick);
-        long rate=j.Rate4+j.Rate6;
-        if(rate>0&&j.Total>j.Done)draw("剩余约 "+Math.Ceiling((double)(j.Total-j.Done)/rate)+" 秒",w-444,8,140,small,muted);
+        if(j.Idle>=10)draw("等待数据…",w-474,8,172,small,muted);
+        else if(j.Eta>0&&j.Total>j.Done)draw("剩余约 "+RemainingTime(j.Eta),w-474,8,172,small,muted);
         g.DrawLine(Pens.WhiteSmoke,r.Left,r.Bottom-1,r.Right,r.Bottom-1);
     }
     void ToggleJob(DownloadJob j){
@@ -164,7 +170,7 @@ partial class DesktopApp{
             }
             f.Hide();
         };
-        if(verify)jobs.Add(new DownloadJob{Name="Example.zip",Folder=directory,Mode=2,State="下载中",Total=100000000,Done=36000000,V6=36000000,Rate6=2097152});
+        if(verify)jobs.Add(new DownloadJob{Name="Example.zip",Folder=directory,Mode=2,State="下载中",Total=100000000,Done=36000000,V6=36000000,Rate6=2676,Eta=23918});
         if(verify){
             jobs.Add(new DownloadJob{Name="游戏更新包_2026_高清资源与语音文件_很长的文件名_12345678901234567890.zip",Folder=directory,State="已暂停",Total=900000000,Done=20000000,V4=20000000});
             jobs.Add(new DownloadJob{Name="Documents.pdf",Folder=directory,State="已完成",Total=640000,Done=640000,V6=640000,Finished=DateTime.UtcNow});

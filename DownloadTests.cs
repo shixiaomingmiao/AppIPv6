@@ -34,12 +34,42 @@ class DownloadTests{
             }
         });
     }
+    static void Benchmark(TcpListener a,TcpListener b,int v4,int v6,int cap,int shared){
+        var x=Job(1,v4,1);var y=Job(2,v6,2);
+        x.Limit=y.Limit=cap;DesktopApp.DownloadJob.Global=shared;
+        var one=Serve(a,"ok");var two=Serve(b,"ok");
+        var time=Stopwatch.StartNew();
+        double tx=0,ty=0;
+        Parallel.Invoke(()=>{x.Run(CancellationToken.None);tx=time.Elapsed.TotalSeconds;},()=>{y.Run(CancellationToken.None);ty=time.Elapsed.TotalSeconds;});
+        Task.WaitAll(one,two);
+        double size=payload.Length/1048576.0;
+        Console.WriteLine("cap={0} shared={1} IPv4={2:F2} IPv6={3:F2} total={4:F2} MiB/s",cap,shared,size/tx,size/ty,2*size/Math.Max(tx,ty));
+        DesktopApp.DownloadJob.Global=0;
+        if(cap>0)Assert(new[]{tx,ty}.All(t=>size/t>8.5&&size/t<10.5),"10 MiB/s per file");
+        if(shared>0)Assert(2*size/Math.Max(tx,ty)>8.5&&2*size/Math.Max(tx,ty)<10.5,"10 MiB/s aggregate");
+    }
     static void Main(){
+        Assert(DesktopApp.RemainingTime(59)=="59 秒"&&DesktopApp.RemainingTime(60)=="1 分"&&
+            DesktopApp.RemainingTime(200)=="3 分 20 秒"&&DesktopApp.RemainingTime(3600)=="1 小时"&&
+            DesktopApp.RemainingTime(23918)=="6 小时 38 分"&&DesktopApp.RemainingTime(90000)=="1 天 1 小时","ETA units");
+        var estimate=new DesktopApp.DownloadJob{Total=120000};
+        estimate.Estimate(3,3000);estimate.Estimate(.5,0);
+        Assert(estimate.Eta==120,"ETA hold");
+        estimate.Estimate(2.5,9000);
+        Assert(estimate.Eta>70&&estimate.Eta<120,"ETA smoothing");
+        estimate.Estimate(10,0);Assert(estimate.Eta==0,"stall");
+        estimate.Estimate(3,6000);Assert(estimate.Eta==60,"recovery");
         folder=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"v6test-"+Guid.NewGuid().ToString("N"))).FullName;
         var a=new TcpListener(IPAddress.Loopback,0);var b=new TcpListener(IPAddress.IPv6Loopback,0);
         a.Start();b.Start();
         try{
             int v4=((IPEndPoint)a.LocalEndpoint).Port,v6=((IPEndPoint)b.LocalEndpoint).Port;
+            var small=payload;
+            payload=new byte[16*1024*1024];
+            Benchmark(a,b,v4,v6,0,0);
+            Benchmark(a,b,v4,v6,10240,0);
+            Benchmark(a,b,v4,v6,0,10240);
+            payload=small;
             var x=Job(1,v4,0);var y=Job(2,v6,2);
             var one=Serve(a,"ok");var two=Serve(b,"ok");
             DesktopApp.DownloadJob.Global=128;var watch=Stopwatch.StartNew();

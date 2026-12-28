@@ -2,6 +2,12 @@
 
 在 Windows 上按应用查看 IPv4 和 IPv6 收发量，选择连接方式。适合检查浏览器、游戏下载器和其他桌面程序的网络使用情况。
 
+## 直接下载
+
+前往 [Releases](https://github.com/shixiaomingmiao/IPv6Tool/releases/latest) 下载 Windows x64 版。选择 Setup 安装到空目录，或解压 win-x64.zip 后运行 IPv6Tool.exe。无需编译。程序未签名，可用 PowerShell 的 Get-FileHash 对照 SHA256SUMS.txt 校验。便携版仍会在当前用户的注册表和本地应用数据目录保存设置与下载记录。
+
+下载剩余时间每 3 秒平滑更新，连续 10 秒无进度时显示等待数据。管理员模式的本地日志会记录任务短编号、传输字节数、停顿和重试事件。
+
 ## 复制给 AI Agent 一键安装
 
 把下面整段发给能操作你电脑的 AI Agent，例如 Codex 或 DeepSeek Harness。

@@ -104,24 +104,52 @@ public partial class DesktopApp{
         static readonly object gate=new object();
         static double globalNext;
         public static volatile int Global;
+        static int previousGlobal;
+        int previousLimit;
         double next;
-        int Grant(CancellationToken token){
-            for(;;){
-                token.ThrowIfCancellationRequested();
-                lock(gate){
-                    double now=watch.Elapsed.TotalMilliseconds;
-                    int all=Global,own=Limit;
-                    if((all==0||globalNext<=now)&&(own==0||next<=now)){
-                        int n=32768;
-                        if(all>0)n=Math.Min(n,Math.Max(64,all*64));
-                        if(own>0)n=Math.Min(n,Math.Max(64,own*64));
-                        if(all>0)globalNext=now+n*1000.0/(1024.0*all);
-                        if(own>0)next=now+n*1000.0/(1024.0*own);
-                        return n;
-                    }
-                }
-                token.WaitHandle.WaitOne(5);
+        // Reserve only bytes actually returned by the pipe. Carry scheduling
+        // overshoot forward, but never accumulate more than 40 ms of credit.
+        static double Reserve(ref double clock,ref int previous,int cap,int bytes,double now){
+            if(cap!=previous||clock==0)clock=now;
+            previous=cap;
+            if(cap<=0){clock=0;return now;}
+            clock=Math.Max(clock,now-40)+bytes*1000.0/(1024.0*cap);
+            return clock;
+        }
+        [ScriptIgnore] public double Idle,Average;
+        [ScriptIgnore] public long Eta;
+        double interval,received;
+        public void ResetEstimate(){
+            Idle=Average=interval=received=0;Eta=0;
+        }
+        public void Estimate(double elapsed,long bytes){
+            Idle=bytes>0?0:Idle+elapsed;
+            if(Idle>=10){Average=interval=received=0;Eta=0;return;}
+            interval+=elapsed;received+=bytes;
+            if(interval<3)return;
+            double rate=received/interval;
+            if(rate>0)Average=Average==0?rate:Average+(rate-Average)*(1-Math.Exp(-interval/12));
+            if(Average>0&&Total>Done)Eta=(long)Math.Ceiling((Total-Done)/Average);
+            interval=received=0;
+        }
+        public void LogEvent(string what){
+            TraceLocal.Write("[download] "+Id.Substring(0,8)+" mode="+Mode+" bytes="+Done+" "+what);
+        }
+        int ReadSize(){
+            int all=Global,own=Limit;
+            int cap=all<=0?own:own<=0?all:Math.Min(all,own);
+            return cap<=0?32768:Math.Min(32768,cap*32);
+        }
+        void Pace(int bytes,CancellationToken token){
+            double deadline;
+            lock(gate){
+                double now=watch.Elapsed.TotalMilliseconds;
+                deadline=Math.Max(Reserve(ref globalNext,ref previousGlobal,Global,bytes,now),
+                                  Reserve(ref next,ref previousLimit,Limit,bytes,now));
             }
+            double delay=deadline-watch.Elapsed.TotalMilliseconds;
+            if(delay>0)token.WaitHandle.WaitOne((int)Math.Ceiling(delay));
+            token.ThrowIfCancellationRequested();
         }
         public void Run(CancellationToken token){
             Uri url=Validate(Url,Mode);
@@ -130,7 +158,7 @@ public partial class DesktopApp{
                 !Regex.IsMatch(Tag??"","^\"[!#-~]*\"$")))throw new Restart();
             for(int hop=0;hop<=8;hop++){
                 token.ThrowIfCancellationRequested();CheckHost(url,Mode);
-                string args="--disable --globoff --noproxy \"*\" --proto =http,https --connect-timeout 12 --speed-limit 1 --speed-time 45 --silent --verbose --include --no-buffer "+
+                string args="--disable --globoff --noproxy \"*\" --proto =http,https --connect-timeout 12 --speed-limit 1 --speed-time 25 --silent --verbose --include --no-buffer "+
                     (Mode==1?"-4 ":Mode==2?"-6 ":"")+"--write-out \"%{stderr}\\nREMOTE=%{remote_ip}\\n\" --config -";
                 var psi=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"curl.exe"),args){
                     UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
@@ -185,13 +213,15 @@ public partial class DesktopApp{
                                 file.Position=offset;
                                 byte[] data=new byte[32768];
                                 while(true){
-                                    int n=input.Read(data,0,Grant(token));if(n==0)break;
                                     token.ThrowIfCancellationRequested();
+                                    int n=input.Read(data,0,ReadSize());if(n==0)break;
+                                    Pace(n,token);
                                     file.Write(data,0,n);Done+=n;
                                     if(family==2)V6+=n;else if(family==1)V4+=n;
                                 }
                             }
                             p.WaitForExit();token.ThrowIfCancellationRequested();
+                            if(p.ExitCode!=0)LogEvent("curl="+p.ExitCode);
                             if(p.ExitCode!=0||Total>=0&&Done!=Total)throw new IOException("传输中断");
                             if(family==0||Mode!=0&&family!=Mode)throw new IOException("地址类型异常");
                             V4=before4+(family==1?Done-offset:0);V6=before6+(family==2?Done-offset:0);
@@ -262,7 +292,7 @@ public partial class DesktopApp{
     }
     void StartJob(DownloadJob j){
         j.Stop=new CancellationTokenSource();var token=j.Stop.Token;
-        j.State="下载中";j.Note="";
+        j.State="下载中";j.Note="";j.ResetEstimate();j.LogEvent("start");
         j.Work=Task.Run(()=>{
             for(int attempt=0;;attempt++){
                 try{
@@ -276,7 +306,7 @@ public partial class DesktopApp{
                     if(attempt>=retries||!(reason=="传输中断"||reason=="未收到完整响应"||reason=="HTTP 503"||reason=="HTTP 502")){
                         j.Note=reason;j.State="失败";return;
                     }
-                    j.Note="重试 "+(attempt+1);
+                    j.Note="重试 "+(attempt+1);j.LogEvent(j.Note+" "+reason);
                     if(token.WaitHandle.WaitOne(1500*(attempt+1))){j.State="已暂停";return;}
                     j.Note="";
                 }
@@ -288,11 +318,17 @@ public partial class DesktopApp{
         bool changed=false;
         foreach(var j in jobs){
             if(j.Work!=null&&j.Work.IsCompleted){
-                j.Work=null;j.Stop.Dispose();j.Stop=null;changed=true;
+                j.LogEvent(j.State);j.ResetEstimate();j.Work=null;j.Stop.Dispose();j.Stop=null;changed=true;
                 if(j.State=="需重下")j.Note="无法确认文件一致性，请选择是否重新下载";
                 if(j.Ended&&notify&&notifications!=null)notifications.ShowBalloonTip(2500,"下载完成",j.Name,ToolTipIcon.Info);
             }
             j.Rate4=Math.Max(0,(long)((j.V4-j.Last4)/sec));j.Rate6=Math.Max(0,(long)((j.V6-j.Last6)/sec));
+            if(j.Work!=null){
+                double idle=j.Idle;
+                j.Estimate(sec,Math.Max(0,j.V4-j.Last4+j.V6-j.Last6));
+                if(idle<10&&j.Idle>=10)j.LogEvent("10s no progress");
+                if(idle>=10&&j.Idle==0)j.LogEvent("progress restored");
+            }
             j.Last4=j.V4;j.Last6=j.V6;
         }
         int free=parallel-jobs.Count(j=>j.Work!=null);
